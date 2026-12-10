@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// Builds the single-file program for this system (a Node single executable application) and the
+// archive users download: dist/godot-mcp-<version>-linux-x64.tar.gz or …-windows-x64.zip.
+// Usage: npm run build
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { inject } from "postject";
+import { packPayload } from "../server/src/payload.ts";
+import { VERSION } from "../server/src/version.ts";
+import { bundleServer } from "./bundle.mjs";
+import { writeNotices } from "./notices.mjs";
+
+const root = resolve(import.meta.dirname, "..");
+const WINDOWS = process.platform === "win32";
+
+const pinned = readFileSync(join(root, ".node-version"), "utf8").trim();
+if (process.version !== `v${pinned}`) {
+  console.error(`Build with Node ${pinned} (currently ${process.version}) using node scripts/provision-toolchain.mjs.`);
+  process.exit(1);
+}
+if (process.arch !== "x64" || !(WINDOWS || process.platform === "linux")) {
+  console.error(`Builds run on Linux x64 or Windows x64, not ${process.platform} ${process.arch}.`);
+  process.exit(1);
+}
+
+const system = WINDOWS ? "windows-x64" : "linux-x64";
+const dist = join(root, "dist");
+const build = join(dist, "build");
+const programName = WINDOWS ? "godot-mcp.exe" : "godot-mcp";
+const program = join(dist, programName);
+const archive = join(dist, `godot-mcp-${VERSION}-${system}.${WINDOWS ? "zip" : "tar.gz"}`);
+rmSync(build, { recursive: true, force: true });
+mkdirSync(build, { recursive: true });
+
+const started = Date.now();
+const step = (what) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(6)}s  ${what}`);
+const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+
+// Payload: what the server reads at run time besides its code, unpacked on first use (server/src/assets.ts).
+function filesUnder(dir) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => {
+      const abs = join(e.parentPath, e.name);
+      return { path: relative(root, abs).split(sep).join("/"), data: readFileSync(abs) };
+    });
+}
+const koffiNative = join(
+  root,
+  "node_modules",
+  "koffi",
+  "build",
+  "koffi",
+  WINDOWS ? "win32_x64" : "linux_x64",
+  "koffi.node",
+);
+const files = [...filesUnder(join(root, "addons", "godot_mcp")), ...filesUnder(join(root, "docs-data"))]
+  .sort((a, b) => a.path.localeCompare(b.path))
+  .concat({ path: "koffi/koffi.node", data: readFileSync(koffiNative) });
+const payload = packPayload(files);
+const payloadFile = join(build, "payload");
+writeFileSync(payloadFile, payload);
+step(`payload: ${files.length} files, ${mb(payload.length)} gzipped`);
+
+// The payload's hash names its unpack folder, so a new build never reuses an old folder.
+const { code, metafile } = await bundleServer(createHash("sha256").update(payload).digest("hex"));
+step(`bundle: ${mb(code.length)}`);
+
+const main = join(build, "godot-mcp.cjs");
+writeFileSync(main, code);
+
+const seaConfig = join(build, "sea-config.json");
+const blobFile = join(build, "sea-prep.blob");
+writeFileSync(
+  seaConfig,
+  JSON.stringify({
+    main,
+    output: blobFile,
+    disableExperimentalSEAWarning: true,
+    useCodeCache: true,
+    assets: { payload: payloadFile },
+  }),
+);
+execFileSync(process.execPath, ["--experimental-sea-config", seaConfig], { stdio: "inherit" });
+step(`blob: ${mb(readFileSync(blobFile).length)}`);
+
+// Node 24.18 has --experimental-sea-config but not --build-sea, so postject injects the blob.
+// Built aside and moved into place: Linux refuses to overwrite a program that is running.
+const fresh = join(build, programName);
+copyFileSync(process.execPath, fresh);
+if (!WINDOWS) chmodSync(fresh, 0o755);
+await inject(fresh, "NODE_SEA_BLOB", readFileSync(blobFile), {
+  sentinelFuse: "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
+});
+renameSync(fresh, program);
+step(`program: ${program} (${mb(readFileSync(program).length)})`);
+
+const packages = writeNotices(metafile, join(build, "THIRD_PARTY_NOTICES.md"));
+step(`notices: ${packages} npm packages`);
+
+// The archive holds exactly what users get: the program, LICENSE, the notices and the agent skill.
+const stage = join(build, "archive");
+mkdirSync(stage);
+copyFileSync(program, join(stage, programName));
+if (!WINDOWS) chmodSync(join(stage, programName), 0o755);
+copyFileSync(join(root, "LICENSE"), join(stage, "LICENSE"));
+copyFileSync(join(build, "THIRD_PARTY_NOTICES.md"), join(stage, "THIRD_PARTY_NOTICES.md"));
+// docs/install.md has users copy these into their projects; the program carries no docs folder.
+mkdirSync(join(stage, "agent-skill"));
+for (const name of ["SKILL.md", "gotchas.md", "AGENTS-snippet.md"])
+  copyFileSync(join(root, "docs", "agent-skill", name), join(stage, "agent-skill", name));
+rmSync(archive, { force: true });
+const members = [programName, "LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill"];
+if (WINDOWS) {
+  // bsdtar ships with Windows 10+; another tar earlier on PATH (Git's) cannot write zip.
+  const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+  execFileSync(tar, ["-a", "-cf", archive, "-C", stage, ...members]);
+} else {
+  // Owner 0: the archive must not carry the builder's user name.
+  execFileSync("tar", ["-czf", archive, "--owner=0", "--group=0", "--numeric-owner", "-C", stage, ...members]);
+}
+step(`archive: ${archive} (${mb(readFileSync(archive).length)})`);

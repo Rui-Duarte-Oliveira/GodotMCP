@@ -1,0 +1,172 @@
+import type { ChildProcess } from "node:child_process";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import type { Ctx } from "../context.ts";
+import { fail } from "../errors.ts";
+import { regex } from "./launch.ts";
+import type { LogLine, Run } from "./runs.ts";
+
+const HEADER = /^(?:(SCRIPT |USER )?(ERROR|WARNING)):\s?(.*)$/;
+/** Indented lines after an ERROR/WARNING header: "   at: …", "   GDScript backtrace …", "   [0] f (res://x.gd:7)". */
+const DETAIL = /^\s+(?:at:\s*(.*)|GDScript backtrace.*|\[\d+\]\s*(.*))$/;
+
+/** Splits a process's stdout/stderr into lines; Godot's ERROR/WARNING blocks become one entry with a stack. */
+export function attachOutput(ctx: Ctx, run: Run, child: ChildProcess): void {
+  for (const [name, stream] of [
+    ["out", child.stdout],
+    ["err", child.stderr],
+  ] as const) {
+    let buffer = "";
+    let open: LogLine | undefined;
+    stream?.on("data", (data: Buffer) => {
+      buffer += data.toString();
+      const parts = buffer.split("\n");
+      buffer = parts.pop() ?? "";
+      for (const raw of parts) {
+        const text = raw.replace(/\r$/, "").replace(/\x1b\[[0-9;]*m/g, "");
+        const detail = open ? DETAIL.exec(text) : null;
+        if (open && detail) {
+          const frame = detail[2] ?? detail[1];
+          if (frame && !(detail[1] && /^(push_error|push_warning) \(core\//.test(detail[1]))) {
+            open.stack = [...(open.stack ?? []), frame];
+          }
+          continue;
+        }
+        const header = HEADER.exec(text);
+        if (header) {
+          open = ctx.runs.push(run, {
+            stream: name,
+            level: header[2] === "ERROR" ? "error" : "warning",
+            text: header[3] ?? "",
+          });
+          continue;
+        }
+        open = undefined;
+        if (text === "" && name === "out") continue;
+        if (run.nextLine === 1 && /^Godot Engine v\d/.test(text)) continue;
+        ctx.runs.push(run, { stream: name, level: name === "err" ? "error" : "info", text });
+      }
+    });
+  }
+}
+
+export interface ReadOptions {
+  since?: number;
+  level?: "info" | "warning" | "error";
+  pattern?: string;
+  limit: number;
+}
+
+const LEVELS = { info: 0, warning: 1, error: 2 } as const;
+
+/** Lines of a run's output: after `since`, or the last `limit` lines. Errors keep their stack. */
+export function readRunLines(run: Run, opts: ReadOptions): Record<string, unknown> {
+  const re = opts.pattern ? regex(opts.pattern) : undefined;
+  const min = LEVELS[opts.level ?? "info"];
+  const matches = run.lines.filter(
+    (l) =>
+      (opts.since === undefined || l.n > opts.since) && LEVELS[l.level ?? "info"] >= min && (!re || re.test(l.text)),
+  );
+  const page = opts.since === undefined ? matches.slice(-opts.limit) : matches.slice(0, opts.limit);
+  const more = opts.since !== undefined && matches.length > page.length;
+  const cursor = more ? page.at(-1)!.n : run.nextLine - 1;
+  const out: Record<string, unknown> = {
+    lines: page.map((l) =>
+      l.level === "error" || l.level === "warning"
+        ? { [l.level]: l.text, ...(l.stack ? { stack: l.stack } : {}) }
+        : l.text,
+    ),
+    cursor,
+  };
+  if (more) out.more = true;
+  if (opts.since === undefined && matches.length > page.length) out.skipped = matches.length - page.length;
+  if (run.exitCode !== undefined) out.exited = run.exitCode;
+  return out;
+}
+
+/** `.log` files under user:// (and its logs/ folder), newest first. */
+export function listLogFiles(ctx: Ctx, limit: number): Record<string, unknown> {
+  const base = ctx.project.userDir();
+  if (!existsSync(base))
+    return { files: [], note: `${base} does not exist yet; the game has not written user:// files.` };
+  const found: Array<{ path: string; size: number; mtime: number }> = [];
+  const walk = (dir: string, depth: number): void => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory() && depth < 4) walk(full, depth + 1);
+      else if (st.isFile() && /\.(log|txt)$/i.test(name))
+        found.push({ path: `user://${relative(base, full).split("\\").join("/")}`, size: st.size, mtime: st.mtimeMs });
+    }
+  };
+  walk(base, 0);
+  found.sort((a, b) => b.mtime - a.mtime);
+  return {
+    files: found
+      .slice(0, limit)
+      .map((f) => ({ path: f.path, size: f.size, modified: new Date(f.mtime).toISOString() })),
+    ...(found.length > limit ? { total: found.length } : {}),
+  };
+}
+
+const MAX_READ = 4 * 1024 * 1024;
+
+/** Lines of a log file: after byte offset `since` (cursor), or the last `limit` lines. */
+export function readLogFile(ctx: Ctx, path: string, opts: ReadOptions): Record<string, unknown> {
+  if (!path.startsWith("user://") && !path.startsWith("res://"))
+    fail('path must be a user:// or res:// file; godot_logs {action: "files"} lists log files.');
+  const abs = ctx.project.abs(path);
+  if (!existsSync(abs)) fail(`${path} does not exist; godot_logs {action: "files"} lists log files.`);
+  const size = statSync(abs).size;
+  let start = opts.since ?? Math.max(0, size - MAX_READ);
+  let note: string | undefined;
+  if (start > size) {
+    start = 0;
+    note = "The file is shorter than the cursor (rotated or truncated); reading from the start.";
+  }
+  const length = Math.min(size - start, MAX_READ);
+  const buf = Buffer.alloc(length);
+  const fd = openSync(abs, "r");
+  try {
+    readSync(fd, buf, 0, length, start);
+  } finally {
+    closeSync(fd);
+  }
+  let text = buf.toString("utf8");
+  let end = start + length;
+  // Only hand out whole lines so the next cursor starts on a line boundary.
+  const lastNl = text.lastIndexOf("\n");
+  if (lastNl >= 0 && lastNl < text.length - 1) {
+    end = start + Buffer.byteLength(text.slice(0, lastNl + 1));
+    text = text.slice(0, lastNl + 1);
+  }
+  if (opts.since === undefined && start > 0) text = text.slice(text.indexOf("\n") + 1);
+  const re = opts.pattern ? regex(opts.pattern) : undefined;
+  const levelRe = opts.level === "error" ? /error|fatal/i : opts.level === "warning" ? /error|fatal|warn/i : undefined;
+  const keep = (l: string) => l !== "" && (!re || re.test(l)) && (!levelRe || levelRe.test(l));
+  let lines: string[] = [];
+  let more = false;
+  if (opts.since === undefined) {
+    lines = text.split("\n").filter(keep).slice(-opts.limit);
+  } else {
+    // Forward read: stop after `limit` matches; the cursor points right after the last one.
+    let pos = start;
+    for (const l of text.slice(0, -1).split("\n")) {
+      pos += Buffer.byteLength(l) + 1;
+      if (!keep(l)) continue;
+      if (lines.length === opts.limit) {
+        more = true;
+        break;
+      }
+      lines.push(l);
+      end = pos;
+    }
+    if (!more) end = start + Buffer.byteLength(text);
+  }
+  return { path, lines, cursor: end, ...(more ? { more: true } : {}), ...(note ? { note } : {}) };
+}

@@ -1,0 +1,84 @@
+import { addonState } from "../project/install.ts";
+import { versionAtLeast } from "../config.ts";
+import { defineTool } from "./registry.ts";
+
+export default defineTool({
+  name: "godot_status",
+  toolset: "core",
+  summary: "Engine, project, editor connection, running games and session in one call.",
+  actions: {
+    get: {
+      desc: "Everything at a glance.",
+      run: async (_args, ctx) => {
+        const out: Record<string, unknown> = {};
+        try {
+          const bin = ctx.godotBin();
+          const version = ctx.godotVersion();
+          out.godot = { bin, version, support: support(version) };
+        } catch (error) {
+          out.godot = { error: (error as Error).message };
+        }
+        if (!ctx.hasProject) {
+          out.project = null;
+          out.hint = 'Call godot_project {action: "open", path} to pick a project.';
+          return out;
+        }
+        const addon = addonState(ctx.project.root);
+        out.project = {
+          root: ctx.project.root,
+          name: ctx.project.name,
+          addon,
+          ...(addon.files && addon.plugin && addon.autoload
+            ? {}
+            : {
+                addon_hint:
+                  'godot_project {action: "install_addon"} enables what is missing (only those project.godot keys change).',
+              }),
+        };
+        const info = ctx.editor.readInfo();
+        // The developer's open editor is found by itself: connect now so the answer is the real state.
+        if (info && !ctx.editor.connected) await ctx.editor.connect().catch(() => undefined);
+        if (info) {
+          const editor: Record<string, unknown> = {
+            running: true,
+            connected: ctx.editor.connected,
+            pid: info.pid,
+            version: info.godot_version,
+          };
+          if (info.headless) editor.headless = true;
+          if (ctx.editor.connected) {
+            const ping = await ctx.editor.ping();
+            if (!ping)
+              editor.busy =
+                "The editor does not answer: its main thread is blocked (an import, a long operation, or a freeze).";
+            else {
+              if (ping.scanning) editor.scanning = true;
+              if (ping.running)
+                editor.working_on = `${ping.running} for ${Math.round((ping.running_ms ?? 0) / 1000)} s`;
+            }
+          }
+          out.editor = editor;
+        } else {
+          const last = ctx.editor.lastExitText();
+          out.editor = {
+            running: false,
+            ...(last ? { last: last[0]!.toUpperCase() + last.slice(1) } : {}),
+            hint: 'godot_editor {action: "start"} opens it.',
+          };
+        }
+        out.games = ctx.runs.running().map((r) => ({ run: r.id, kind: r.kind }));
+        out.session = ctx.session.active
+          ? { id: ctx.session.id, files: ctx.session.written.size, paused: ctx.paused }
+          : null;
+        return out;
+      },
+    },
+  },
+});
+
+function support(version: string): string {
+  if (versionAtLeast(version, "4.7.0")) return "primary";
+  if (versionAtLeast(version, "4.6.0")) return "full";
+  if (versionAtLeast(version, "4.4.0")) return "core workflows; newer features need 4.6+";
+  return "unsupported (needs Godot 4.4+)";
+}

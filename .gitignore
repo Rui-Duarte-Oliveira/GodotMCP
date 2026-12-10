@@ -1,0 +1,64 @@
+# Local Godot engine binaries
+engines/**
+!engines/README.md
+
+# Node / TypeScript
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+.npm/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Test, benchmark, and artifact output
+artifacts/
+test-results/
+bench-results/
+logs/
+tmp/
+.tmp/
+
+# Machine-local provisioned toolchain (scripts/provision-toolchain.mjs)
+/tools/
+
+# End-user distribution trees
+/Godot-MCP_Installation_Windows/
+/Godot-MCP_Installation_Linux/
+
+# Machine-local distribution archives; preserve locally, never commit build outputs.
+/Godot-MCP_*.tar.gz
+/Godot-MCP_*.tar.gz.sha256
+
+# Lint caches
+.eslintcache
+
+# Godot per-project caches (fixtures and test projects)
+.godot/
+
+# .NET build output (C# fixtures and future packages)
+[Bb]in/
+# ...but GdUnit4's command-line runner lives in a bin/ folder.
+!fixtures/test-gdunit/addons/gdUnit4/bin/
+[Oo]bj/
+
+# OS noise
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store
+
+# Claude Code personal overrides
+.claude/settings.local.json
+
+# Editors / IDEs
+.vs/
+.vscode/
+.idea/
+terminals/
+mcps/vercel
+mcps/tasks

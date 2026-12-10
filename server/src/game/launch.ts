@@ -1,0 +1,273 @@
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Ctx } from "../context.ts";
+import { fail } from "../errors.ts";
+import { spawnTracked, stopChild } from "../procs.ts";
+import { assertRuntimeInstalled } from "../project/install.ts";
+import { attachOutput } from "./output.ts";
+import type { Run } from "./runs.ts";
+
+export interface StartOptions {
+  mode?: "editor" | "process";
+  replace?: boolean;
+  scene?: string;
+  args?: string[];
+  build?: string;
+  headless?: boolean;
+  timeoutMs: number;
+}
+
+export interface StartResult {
+  run: string;
+  mode: "editor" | "process";
+  pid?: number;
+  ready: boolean;
+  /** An editor run shown in the editor's Game view. */
+  embedded?: boolean;
+  note?: string;
+  exited?: number;
+  output?: string[];
+}
+
+/** Starts the game from the editor (play) or as a process this server owns. */
+export async function startRun(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
+  try {
+    const result = await startOne(ctx, opts);
+    ctx.runs.lastStartError = undefined;
+    return result;
+  } catch (error) {
+    ctx.runs.lastStartError = (error as Error).message;
+    throw error;
+  }
+}
+
+async function startOne(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
+  if (opts.replace) {
+    await syncEditorRuns(ctx);
+    for (const run of ctx.runs.running()) await stopRun(ctx, run);
+  }
+  const mode = opts.mode ?? (opts.build || opts.headless ? "process" : ctx.editor.readInfo() ? "editor" : "process");
+  // Without the autoload the game starts but never answers; say so now instead of after the timeout.
+  if (!opts.build) assertRuntimeInstalled(ctx.project.root);
+  if (mode === "editor") {
+    if (opts.build) fail('An exported build runs as a process; use mode: "process".');
+    if (opts.headless) fail('headless applies to process runs; use mode: "process".');
+    return startEditorRun(ctx, opts);
+  }
+  return startProcessRun(ctx, opts);
+}
+
+async function startEditorRun(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
+  const scene = opts.scene ? ctx.project.normalize(opts.scene) : undefined;
+  const args = [...ctx.config.run_args, ...(opts.args ?? [])];
+  const reply = await ctx.editor.call<{ session: number; ready: boolean }>(
+    "run.play",
+    { ...(scene ? { scene } : {}), ...(args.length ? { args } : {}), timeout_ms: opts.timeoutMs },
+    opts.timeoutMs + 10000,
+  );
+  const run = ctx.runs.editorRun(reply.session) ?? ctx.runs.addEditorRun(reply.session);
+  run.target = scene ?? "main scene";
+  if (reply.ready) run.ready = true;
+  const out: StartResult = { run: run.id, mode: "editor", ready: Boolean(run.ready) };
+  if (!run.ready)
+    out.note = `The game's runtime helper did not answer within ${Math.round(opts.timeoutMs / 1000)} s; is the McpRuntime autoload enabled?`;
+  else if (
+    ((await ctx.runs.call(run.id, "ping", {}, 5000).catch(() => undefined)) as { embedded?: boolean } | undefined)
+      ?.embedded
+  ) {
+    out.embedded = true;
+    out.note =
+      'Embedded in the editor\'s Game view, which sets the window size; start with mode: "process" for a window of its own (resizable, full resolution).';
+  }
+  return out;
+}
+
+async function startProcessRun(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
+  const id = ctx.runs.newId();
+  let bin = ctx.godotBin();
+  let args: string[];
+  let target: string;
+  if (opts.build) {
+    const path = isAbsolute(opts.build) ? opts.build : resolve(ctx.project.root, opts.build.replace(/^res:\/\//, ""));
+    if (!existsSync(path)) fail(`Build ${path} does not exist; export it first with godot_export.`);
+    if (/\.(pck|zip)$/i.test(path)) {
+      args = ["--main-pack", path];
+    } else {
+      const runnable = process.platform === "win32" ? /\.exe$/i.test(path) : (statSync(path).mode & 0o111) !== 0;
+      if (!runnable) fail(`${path} is not executable; pass the exported binary (.exe on Windows) or its .pck.`);
+      bin = path;
+      args = [];
+    }
+    target = path;
+  } else {
+    args = ["--path", ctx.project.root];
+    if (opts.scene) args.push(ctx.project.normalize(opts.scene));
+    target = opts.scene ? ctx.project.normalize(opts.scene) : "main scene";
+  }
+  if (opts.headless) args.unshift("--headless");
+  const userArgs = [...ctx.config.run_args, ...(opts.args ?? [])];
+  if (userArgs.length) args.push("--", ...userArgs);
+  const env = { ...process.env, ...(await ctx.runs.hub.env(id)) };
+  const child = spawnTracked(bin, args, { cwd: ctx.project.root, env, stdio: ["ignore", "pipe", "pipe"] });
+  const run: Run = ctx.runs.add({ id, kind: "process", child, startedAt: Date.now(), lines: [], nextLine: 1, target });
+  attachOutput(ctx, run, child);
+  child.on("exit", (code) => {
+    run.exitCode = code;
+    run.ready = false;
+    run.endedAt = Date.now();
+  });
+  child.on("error", (error) => {
+    ctx.runs.push(run, { stream: "err", level: "error", text: `Could not start ${bin}: ${error.message}` });
+    run.exitCode ??= null;
+  });
+  const out: StartResult = { run: id, mode: "process", pid: child.pid, ready: false };
+  try {
+    await Promise.race([ctx.runs.hub.waitFor(id, opts.timeoutMs), exited(run)]);
+  } catch {
+    // Reported below with the run left running.
+  }
+  if (run.exitCode !== undefined) {
+    const errors = run.lines.filter((l) => l.level === "error");
+    // A game that quits by itself without errors (a one-shot script, a test scene) did run.
+    if (run.exitCode === 0 && !errors.length)
+      return { run: id, mode: "process", ready: false, exited: 0, output: run.lines.slice(-20).map((l) => l.text) };
+    const last = errors.at(-1)?.text ?? run.lines.at(-1)?.text ?? "";
+    fail(
+      `The game exited during startup (code ${run.exitCode})${last ? `: ${last.slice(0, 300)}` : ""}; see godot_logs {run: "${id}"}.`,
+    );
+  }
+  run.ready = ctx.runs.hub.connected(id);
+  out.ready = run.ready;
+  if (!run.ready) {
+    out.note = `The game is running but its runtime helper did not connect within ${Math.round(opts.timeoutMs / 1000)} s (release build, or addon autoload disabled?); godot_game will not work.`;
+  }
+  return out;
+}
+
+/** Resolves when the run has exited. */
+function exited(run: Run): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => (run.exitCode !== undefined ? resolve() : setTimeout(check, 100));
+    check();
+  });
+}
+
+/** Stops a run and waits until it is gone. */
+export async function stopRun(ctx: Ctx, run: Run): Promise<{ run: string; stopped: boolean; code?: number | null }> {
+  if (run.exitCode !== undefined) return { run: run.id, stopped: false, code: run.exitCode };
+  if (run.kind === "process" && run.child) {
+    await stopChild(run.child);
+    await exited(run);
+  } else {
+    const reply = await ctx.editor.call<{ stopped: boolean }>("run.stop", { session: run.debugSession ?? -1 }, 60000);
+    if (!reply.stopped) {
+      const list = await ctx.editor.call<{ sessions: Array<{ session: number }> }>("run.list");
+      if (list.sessions.some((s) => s.session === run.debugSession))
+        fail(`The editor did not stop run ${run.id}; stop it with the editor's Stop button.`);
+    }
+    run.exitCode ??= null;
+    run.endedAt ??= Date.now();
+    run.ready = false;
+  }
+  return { run: run.id, stopped: true, code: run.exitCode };
+}
+
+/** Adds games the developer started from the editor (F5) that this server has not seen yet. */
+export async function syncEditorRuns(ctx: Ctx): Promise<void> {
+  if (!ctx.editor.readInfo()) return;
+  try {
+    await ctx.editor.connect();
+  } catch {
+    return;
+  }
+  const list = await ctx.editor.call<{ sessions: Array<{ session: number; ready: boolean }> }>("run.list");
+  const live = new Set(list.sessions.map((s) => s.session));
+  for (const run of ctx.runs.running()) {
+    if (run.kind === "editor" && !live.has(run.debugSession ?? -1)) {
+      run.exitCode = null;
+      run.endedAt = Date.now();
+    }
+  }
+  for (const s of list.sessions) {
+    const known = ctx.runs.editorRun(s.session);
+    if (known) {
+      known.ready ||= s.ready;
+      continue;
+    }
+    const run = ctx.runs.addEditorRun(s.session, { ready: s.ready, target: "started in the editor" });
+    // It started before this server was listening: fetch what it printed so far.
+    const backlog = await ctx.editor
+      .call<{ entries: unknown[] }>("run.log", { session: s.session })
+      .catch(() => ({ entries: [] }));
+    ctx.runs.addEntries(run, backlog.entries);
+  }
+}
+
+export interface WaitOptions {
+  for: "ready" | "exit" | "log" | "condition";
+  pattern?: string;
+  condition?: string;
+  since?: number;
+  timeoutMs: number;
+}
+
+/** Waits for the game to be ready, to exit, to print a matching line or for a condition to hold. */
+export async function waitRun(ctx: Ctx, run: Run, opts: WaitOptions): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + opts.timeoutMs;
+  const secs = `${Math.round(opts.timeoutMs / 1000)} s`;
+  const poll = async (test: () => unknown, message: string): Promise<void> => {
+    while (!test()) {
+      if (Date.now() > deadline) fail(message);
+      await sleep(100);
+    }
+  };
+  switch (opts.for) {
+    case "ready":
+      await poll(
+        () => run.ready || run.exitCode !== undefined,
+        `Run ${run.id} was not ready after ${secs}; check godot_logs.`,
+      );
+      if (!run.ready) fail(`Run ${run.id} exited (code ${run.exitCode}) before it was ready; see godot_logs.`);
+      return { run: run.id, ready: true };
+    case "exit":
+      await poll(() => run.exitCode !== undefined, `Run ${run.id} was still running after ${secs}.`);
+      return {
+        run: run.id,
+        exited: true,
+        code: run.exitCode,
+        output: run.lines.slice(-10).map((l) => l.text.slice(0, 200)),
+      };
+    case "log": {
+      if (!opts.pattern) fail('wait for "log" needs pattern (a regular expression).');
+      const re = regex(opts.pattern);
+      const since = opts.since ?? 0;
+      let hit: Run["lines"][number] | undefined;
+      await poll(() => {
+        hit = run.lines.find((l) => l.n > since && re.test(l.text));
+        return hit || run.exitCode !== undefined;
+      }, `No output line matched /${opts.pattern}/ within ${secs}.`);
+      if (!hit) fail(`Run ${run.id} exited (code ${run.exitCode}) without printing a line matching /${opts.pattern}/.`);
+      return { run: run.id, line: hit.text, cursor: hit.n };
+    }
+    case "condition": {
+      if (!opts.condition) fail('wait for "condition" needs condition (a GDScript expression).');
+      if (!run.ready) await waitRun(ctx, run, { for: "ready", timeoutMs: opts.timeoutMs });
+      const left = Math.max(1000, deadline - Date.now());
+      return ctx.runs.call(
+        run.id,
+        "game.wait",
+        { condition: opts.condition, timeout_ms: left },
+        left + 5000,
+      ) as Promise<Record<string, unknown>>;
+    }
+  }
+}
+
+export function regex(pattern: string): RegExp {
+  try {
+    return new RegExp(pattern);
+  } catch {
+    fail(`pattern /${pattern}/ is not a valid regular expression.`);
+  }
+}

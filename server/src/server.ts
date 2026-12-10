@@ -1,0 +1,63 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { callScope, log, type Ctx } from "./context.ts";
+import { ToolError } from "./errors.ts";
+import { callTool, isRawResult, type Tool } from "./tools/registry.ts";
+import { description, inputSchema } from "./tools/schema.ts";
+import { VERSION } from "./version.ts";
+
+/** Turns a handler's return value into an MCP result. */
+export function toResult(value: unknown): { content: Array<Record<string, unknown>>; isError?: boolean } {
+  if (isRawResult(value)) return value;
+  const text = typeof value === "string" ? value : JSON.stringify(value ?? { ok: true });
+  return { content: [{ type: "text", text }] };
+}
+
+export function createServer(ctx: Ctx, tools: Tool[]): Server {
+  const server = new Server(
+    { name: "godot-mcp", version: VERSION },
+    {
+      capabilities: { tools: {} },
+      instructions:
+        'Godot editor and game tools. Values are GDScript literals ("Vector2(1, 2)"). Node paths are relative to the scene root. Call godot_help {tool, action} for parameters. Change scenes, resources, import settings and project.godot with these tools, never by editing the files as text: Godot rewrites a hand-edited file on its next save, and the open editor does not see it. The developer may be working in the same editor: edits are undoable, and they can pause you.',
+    },
+  );
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  const listed = tools.map((t) => ({ name: t.name, description: description(t), inputSchema: inputSchema(t) }));
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    const tool = byName.get(request.params.name);
+    if (!tool) return errorResult(`Unknown tool ${request.params.name}.`);
+    ctx.clientName = server.getClientVersion()?.name ?? ctx.clientName;
+    // Any call (docs, file reads) shows the agent is still working, not only editor calls.
+    if (ctx.session.active) ctx.session.touch();
+    const token = request.params._meta?.progressToken;
+    const scope = {
+      signal: extra.signal,
+      progress: (progress: number, total?: number, message?: string) => {
+        if (token === undefined) return;
+        void extra
+          .sendNotification({
+            method: "notifications/progress",
+            params: { progressToken: token, progress, total, message },
+          })
+          .catch(() => {});
+      },
+    };
+    try {
+      return toResult(
+        await callScope.run(scope, () => ctx.session.during(() => callTool(tool, request.params.arguments ?? {}, ctx))),
+      );
+    } catch (error) {
+      if (error instanceof ToolError) return errorResult(error.message);
+      log(`${tool.name}: ${(error as Error).stack ?? String(error)}`);
+      return errorResult(`Internal error in ${tool.name}: ${(error as Error).message}`);
+    }
+  });
+  return server;
+}
+
+function errorResult(message: string): { content: Array<{ type: "text"; text: string }>; isError: true } {
+  return { content: [{ type: "text", text: message }], isError: true };
+}

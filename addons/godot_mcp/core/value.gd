@@ -1,0 +1,440 @@
+@tool
+extends RefCounted
+## Converts between Godot values and the wire format: JSON for null, bools, numbers and strings,
+## GDScript literal text ("Vector2(1, 2)", "preload(\"res://x.tres\")") for everything else.
+## Shared by the editor plugin and the runtime autoload.
+
+const Enums := preload("res://addons/godot_mcp/core/value/enums.gd")
+
+const MAX_TEXT := 20000
+const MAX_ITEMS := 500
+## Literals that error messages suggest for a type.
+const EXAMPLES := {
+	TYPE_VECTOR2: "Vector2(1, 2)",
+	TYPE_VECTOR2I: "Vector2i(1, 2)",
+	TYPE_VECTOR3: "Vector3(1, 2, 3)",
+	TYPE_COLOR: "Color(1, 0, 0, 1)",
+	TYPE_RECT2: "Rect2(0, 0, 10, 10)",
+	TYPE_DICTIONARY: '{1: preload("res://a.tres"), "key": Vector2(1, 2)}',
+	TYPE_ARRAY: '[1, preload("res://a.tres")]',
+	TYPE_OBJECT: 'preload("res://x.tres")',
+}
+
+
+## Wire value for any Variant.
+static func to_json(value: Variant) -> Variant:
+	match typeof(value):
+		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_STRING:
+			return value
+		TYPE_FLOAT:
+			if is_nan(value) or is_inf(value):
+				return var_to_str(value)
+			return value
+		TYPE_STRING_NAME:
+			return str(value)
+		TYPE_OBJECT:
+			return object_text(value)
+	return to_text(value)
+
+
+## Structured wire value for results (godot_exec, godot_game call): arrays and dictionaries as
+## JSON arrays and objects, StringNames and keys as strings, everything else as in to_json.
+static func to_data(value: Variant, depth: int = 0) -> Variant:
+	var t := typeof(value)
+	if depth > 8 or t == TYPE_PACKED_BYTE_ARRAY:
+		return to_json(value)
+	if t == TYPE_ARRAY or (t >= TYPE_PACKED_INT32_ARRAY and t < TYPE_MAX):
+		var out: Array = []
+		for item: Variant in value:
+			if out.size() >= MAX_ITEMS:
+				out.append("… %d more" % (value.size() - MAX_ITEMS))
+				break
+			out.append(to_data(item, depth + 1))
+		return out
+	if t == TYPE_DICTIONARY:
+		var out := {}
+		for key: Variant in value:
+			if out.size() >= MAX_ITEMS:
+				out["…"] = "%d more" % (value.size() - MAX_ITEMS)
+				break
+			var name: String = (
+				str(key) if typeof(key) in [TYPE_STRING, TYPE_STRING_NAME] else to_text(key)
+			)
+			out[name] = to_data(value[key], depth + 1)
+		return out
+	return to_json(value)
+
+
+## GDScript literal text for any Variant.
+static func to_text(value: Variant) -> String:
+	match typeof(value):
+		TYPE_OBJECT:
+			var text := object_text(value)
+			return text if text.begins_with("preload(") or text == "null" else JSON.stringify(text)
+		TYPE_ARRAY:
+			if _contains_object(value):
+				var parts: PackedStringArray = []
+				for item in value:
+					parts.append(to_text(item))
+				return "[" + ", ".join(parts) + "]"
+		TYPE_DICTIONARY:
+			var dict: Dictionary = value
+			if not dict.is_typed():
+				var parts: PackedStringArray = []
+				for key in dict:
+					parts.append(to_text(key) + ": " + to_text(dict[key]))
+				return "{" + ", ".join(parts) + "}"
+	var text := var_to_str(value)
+	if text.length() > MAX_TEXT:
+		return text.substr(0, MAX_TEXT) + "…"
+	return text
+
+
+## Short text for an object: preload("res://…") for saved resources, "<Class:path>" for nodes,
+## "<Class>" for built-in resources, "null" for freed objects.
+static func object_text(obj: Object) -> String:
+	if obj == null or not is_instance_valid(obj):
+		return "null"
+	if obj is Resource:
+		var path: String = obj.resource_path
+		if not path.is_empty() and not path.contains("::"):
+			return "preload(%s)" % JSON.stringify(path)
+		return "<%s>" % obj.get_class()
+	if obj is Node:
+		var node: Node = obj
+		var label := str(node.get_path()) if node.is_inside_tree() else str(node.name)
+		var scene_root: Node = null
+		# By name: EditorInterface does not exist in export templates, where this file also runs.
+		if (
+			Engine.is_editor_hint()
+			and node.is_inside_tree()
+			and Engine.has_singleton("EditorInterface")
+		):
+			scene_root = Engine.get_singleton("EditorInterface").call("get_edited_scene_root")
+		if scene_root != null and (scene_root == node or scene_root.is_ancestor_of(node)):
+			label = "." if node == scene_root else str(scene_root.get_path_to(node))
+		return "<%s:%s>" % [node.get_class(), label]
+	return "<%s>" % obj.get_class()
+
+
+## Parses a wire value. Returns {"value": v} or {"_error": message}. `hint_type` is the expected
+## Variant type (TYPE_NIL when unknown); `current` is the present value, used for typed arrays.
+static func from_json(
+	raw: Variant, hint_type: int = TYPE_NIL, current: Variant = null
+) -> Dictionary:
+	var value: Variant = raw
+	if typeof(raw) == TYPE_ARRAY:
+		var items: Array = []
+		for item in raw:
+			var parsed := from_json(item)
+			if parsed.has("_error"):
+				return parsed
+			items.append(parsed.value)
+		value = items
+	elif typeof(raw) == TYPE_DICTIONARY:
+		var dict := {}
+		for key in raw:
+			var parsed := from_json(raw[key])
+			if parsed.has("_error"):
+				return parsed
+			dict[key] = parsed.value
+		value = dict
+	elif typeof(raw) == TYPE_STRING:
+		var text: String = raw
+		if hint_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
+			value = unwrap_text(text)
+		else:
+			var parsed := parse_literal(text)
+			if parsed.has("_error"):
+				if hint_type == TYPE_NIL:
+					value = text
+				else:
+					return {
+						"_error":
+						(
+							"Cannot read %s as %s; write a GDScript literal like %s."
+							% [JSON.stringify(text), type_string(hint_type), _example(hint_type)]
+						),
+					}
+			else:
+				value = parsed.value
+	return convert_to(value, hint_type, current)
+
+
+## Text for a String, StringName or NodePath target: a value that is itself one literal of those
+## (&"x", ^"x", "x", StringName("x"), NodePath("x"), String("x")) gives its content; anything
+## else is the text as written.
+static func unwrap_text(text: String) -> String:
+	var s := text.strip_edges()
+	if s.begins_with('&"') or s.begins_with('^"'):
+		s = s.substr(1)
+	else:
+		for ctor in ["StringName(", "NodePath(", "String("]:
+			if s.begins_with(ctor) and s.ends_with(")"):
+				s = s.substr(ctor.length(), s.length() - ctor.length() - 1).strip_edges()
+				break
+	if s.length() < 2 or not s.begins_with('"') or not s.ends_with('"'):
+		return text
+	# One string token only: "a" + "b" stays as written.
+	var i := 1
+	while i < s.length() - 1:
+		if s[i] == "\\":
+			i += 1
+		elif s[i] == '"':
+			return text
+		i += 1
+	var inner: Variant = str_to_var(s)
+	return inner if typeof(inner) == TYPE_STRING else text
+
+
+## Parses GDScript literal text: constructors, constants, arrays, dictionaries, numbers,
+## preload("res://…")/load("res://…") and bare res:// or uid:// paths.
+static func parse_literal(text: String) -> Dictionary:
+	var stripped := text.strip_edges()
+	var load_re := RegEx.create_from_string('^(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)$')
+	var m := load_re.search(stripped)
+	if m != null:
+		return _load_resource(m.get_string(1))
+	if stripped.begins_with("res://") or stripped.begins_with("uid://"):
+		return _load_resource(stripped)
+	if stripped == "null":
+		return {"value": null}
+	if (
+		stripped.begins_with('&"')
+		or stripped.begins_with('^"')
+		or stripped.begins_with("Array[")
+		or stripped.begins_with("Dictionary[")
+		or stripped.begins_with("Packed")
+	):
+		var v: Variant = str_to_var(stripped)
+		if v == null:
+			return {"_error": "Cannot parse %s." % stripped}
+		return {"value": v}
+	# preload()/load() inside a dictionary or array literal: Expression knows neither, so each
+	# resource is loaded here and passed in as an input variable.
+	var names := PackedStringArray()
+	var inputs: Array = []
+	var source := ""
+	var last := 0
+	for found in RegEx.create_from_string('\\b(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)').search_all(
+		stripped
+	):
+		var loaded := _load_resource(found.get_string(1))
+		if loaded.has("_error"):
+			return loaded
+		names.append("__mcp_res_%d" % inputs.size())
+		inputs.append(loaded.value)
+		source += stripped.substr(last, found.get_start() - last) + names[-1]
+		last = found.get_end()
+	source += stripped.substr(last)
+	source = _spell_out_prefixes(source)
+	var expr := Expression.new()
+	if expr.parse(source, names) != OK:
+		return {"_error": "Cannot parse %s: %s." % [stripped, expr.get_error_text()]}
+	var result: Variant = expr.execute(inputs, null, false)
+	if expr.has_execute_failed():
+		return {"_error": "Cannot evaluate %s: %s." % [stripped, expr.get_error_text()]}
+	return {"value": result}
+
+
+## Converts a parsed value to the expected type where Godot can do so losslessly enough.
+static func convert_to(value: Variant, hint_type: int, current: Variant = null) -> Dictionary:
+	if hint_type == TYPE_NIL or typeof(value) == hint_type:
+		if (
+			typeof(value) == TYPE_ARRAY
+			and typeof(current) == TYPE_ARRAY
+			and current.is_typed()
+			and not value.is_typed()
+		):
+			return typed_array(value, current)
+		if (
+			typeof(value) == TYPE_DICTIONARY
+			and typeof(current) == TYPE_DICTIONARY
+			and current.is_typed()
+			and not value.is_typed()
+		):
+			return {
+				"value":
+				Dictionary(
+					value,
+					current.get_typed_key_builtin(),
+					current.get_typed_key_class_name(),
+					current.get_typed_key_script(),
+					current.get_typed_value_builtin(),
+					current.get_typed_value_class_name(),
+					current.get_typed_value_script()
+				),
+			}
+		return {"value": value}
+	if hint_type == TYPE_OBJECT:
+		if value == null or typeof(value) == TYPE_OBJECT:
+			return {"value": value}
+		return {
+			"_error": 'Expected a resource like preload("res://x.tres"), got %s.' % to_text(value),
+		}
+	if hint_type == TYPE_ARRAY and typeof(value) == TYPE_ARRAY:
+		return convert_to(value, TYPE_NIL, current)
+	var numeric := [TYPE_INT, TYPE_FLOAT, TYPE_BOOL]
+	if hint_type in numeric and not typeof(value) in numeric:
+		return {"_error": "Expected %s, got %s." % [type_string(hint_type), to_text(value)]}
+	var converted: Variant = type_convert(value, hint_type)
+	if (
+		converted == null
+		or (
+			typeof(converted) == hint_type
+			and _is_empty_default(converted)
+			and not _is_empty_default(value)
+		)
+	):
+		return {
+			"_error":
+			(
+				"Cannot convert %s to %s; write a literal like %s."
+				% [to_text(value), type_string(hint_type), _example(hint_type)]
+			),
+		}
+	return {"value": converted}
+
+
+## `items` as an array typed like `like`. Godot turns a mismatch into an empty array (and logs an
+## error), so every element is checked first and the first that does not fit is named.
+static func typed_array(items: Array, like: Array) -> Dictionary:
+	var builtin := like.get_typed_builtin()
+	var cls := like.get_typed_class_name()
+	var script: Variant = like.get_typed_script()
+	var numeric := [TYPE_INT, TYPE_FLOAT]
+	var texts := [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
+	for i in items.size():
+		var item: Variant = items[i]
+		var ok := (
+			typeof(item) == builtin
+			or (builtin in numeric and typeof(item) in numeric)
+			or (builtin in texts and typeof(item) in texts)
+		)
+		if builtin == TYPE_OBJECT:
+			ok = (
+				item == null
+				or (
+					typeof(item) == TYPE_OBJECT
+					and (cls.is_empty() or (item as Object).is_class(cls))
+				)
+			)
+			if ok and item != null and script is Script:
+				ok = _extends_script(item, script)
+		if not ok:
+			return {
+				"_error":
+				"Element %d (%s) does not fit %s." % [i, to_text(item), _array_type_text(like)],
+			}
+	return {"value": Array(items, builtin, cls, script)}
+
+
+## Parses a value for a property of `obj`, using the property's type, enum names and current value.
+static func for_property(obj: Object, property: String, raw: Variant) -> Dictionary:
+	var info := property_info(obj, property)
+	if info.is_empty():
+		return from_json(raw)
+	var hint_type: int = info.type
+	if typeof(raw) != TYPE_STRING or hint_type != TYPE_INT:
+		return from_json(raw, hint_type, obj.get(property))
+	var flags: bool = (
+		info.hint == PROPERTY_HINT_FLAGS or int(info.usage) & PROPERTY_USAGE_CLASS_IS_BITFIELD
+	)
+	var constant: Variant = Enums.constant_value(obj, info, raw, flags)
+	if constant != null:
+		return {"value": constant}
+	var named: Variant = null
+	if info.hint in [PROPERTY_HINT_ENUM, PROPERTY_HINT_FLAGS]:
+		named = Enums.enum_value(info.hint_string, raw, flags)
+	if named != null:
+		return {"value": named}
+	var parsed := from_json(raw, hint_type)
+	var names := Enums.enum_names(info)
+	if parsed.has("_error") and not names.is_empty():
+		var kind := "" if not Enums.enum_class(info).is_empty() else " (or their constant names)"
+		return {
+			"_error":
+			(
+				"%s is not a value of %s; use one of %s%s, or a number."
+				% [JSON.stringify(raw), property, ", ".join(names), kind]
+			),
+		}
+	return parsed
+
+
+static func property_info(obj: Object, property: String) -> Dictionary:
+	for info in obj.get_property_list():
+		if info.name == property:
+			return info
+	return {}
+
+
+static func _contains_object(arr: Array) -> bool:
+	return arr.any(
+		func(item: Variant) -> bool:
+			return typeof(item) in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY]
+	)
+
+
+## Expression knows neither &"…" nor ^"…": they become StringName("…") and NodePath("…").
+static func _spell_out_prefixes(source: String) -> String:
+	var out := ""
+	var i := 0
+	var in_string := false
+	var closes := ""
+	while i < source.length():
+		var c := source[i]
+		if in_string:
+			out += c
+			if c == "\\" and i + 1 < source.length():
+				out += source[i + 1]
+				i += 1
+			elif c == '"':
+				in_string = false
+				out += closes
+				closes = ""
+		elif c in ["&", "^"] and i + 1 < source.length() and source[i + 1] == '"':
+			out += ("StringName(" if c == "&" else "NodePath(") + '"'
+			closes = ")"
+			in_string = true
+			i += 1
+		else:
+			out += c
+			in_string = c == '"'
+		i += 1
+	return out
+
+
+static func _load_resource(path: String) -> Dictionary:
+	if not ResourceLoader.exists(path):
+		return {"_error": "Resource %s does not exist." % path}
+	var res := load(path)
+	if res == null:
+		return {"_error": "Resource %s failed to load." % path}
+	return {"value": res}
+
+
+static func _extends_script(obj: Object, script: Script) -> bool:
+	var s: Variant = obj.get_script()
+	while s is Script:
+		if s == script:
+			return true
+		s = (s as Script).get_base_script()
+	return false
+
+
+static func _array_type_text(like: Array) -> String:
+	var script: Variant = like.get_typed_script()
+	if script is Script and not str((script as Script).get_global_name()).is_empty():
+		return "Array[%s]" % (script as Script).get_global_name()
+	if like.get_typed_builtin() == TYPE_OBJECT:
+		return "Array[%s]" % like.get_typed_class_name()
+	return "Array[%s]" % type_string(like.get_typed_builtin())
+
+
+static func _is_empty_default(v: Variant) -> bool:
+	return v == type_convert(null, typeof(v))
+
+
+static func _example(hint_type: int) -> String:
+	return EXAMPLES.get(hint_type, type_string(hint_type) + "(…)")

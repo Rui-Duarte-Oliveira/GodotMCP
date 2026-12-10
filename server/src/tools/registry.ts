@@ -1,0 +1,208 @@
+import { z } from "zod";
+import { editorEdit } from "../editor/saving.ts";
+import type { Ctx } from "../context.ts";
+import { ToolError } from "../errors.ts";
+
+type Handler = (args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>;
+
+/**
+ * One action of a domain tool. Either `run` does the work in the server, or `editor` names the
+ * editor method the arguments are passed to unchanged (such actions can also be batched).
+ */
+export interface Action {
+  /** One short line for godot_help. */
+  desc: string;
+  /** Parameters of this action. Mark required ones without `.optional()`. */
+  params?: Record<string, z.ZodType>;
+  /** Example arguments for godot_help. */
+  example?: Record<string, unknown>;
+  /** Editor method the validated args are forwarded to. */
+  editor?: string;
+  /** True if the action changes the project (counts for pause checks and batching). */
+  edits?: boolean;
+  run?: Handler;
+}
+
+export interface Tool {
+  name: string;
+  /** One or two lines; the action list and the godot_help hint are appended. */
+  summary: string;
+  actions: Record<string, Action>;
+  /** Toolset the tool belongs to, for GODOT_MCP_TOOLSETS trimming. */
+  toolset?: string;
+  /** A tool without actions (godot_help): these params and `run` are used directly. */
+  direct?: { params: Record<string, z.ZodType>; run: Handler };
+}
+
+/** An MCP content result returned as-is (for images). */
+export interface RawResult {
+  content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+  isError?: boolean;
+}
+
+export function isRawResult(value: unknown): value is RawResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Array.isArray((value as RawResult).content) &&
+    Object.keys(value).every((k) => k === "content" || k === "isError")
+  );
+}
+
+type ActionDefinition<P extends z.ZodRawShape> = Omit<Action, "params" | "run"> & {
+  params?: P;
+  run?: (args: z.output<z.ZodObject<P>> & { verbose?: boolean }, ctx: Ctx) => Promise<unknown>;
+};
+
+export function defineTool<P extends Record<string, z.ZodRawShape>, D extends z.ZodRawShape>(
+  tool: Omit<Tool, "actions" | "direct"> & {
+    actions: { [K in keyof P]: ActionDefinition<P[K]> };
+    direct?: { params: D; run: (args: z.output<z.ZodObject<D>>, ctx: Ctx) => Promise<unknown> };
+  },
+): Tool {
+  // callTool validates each action's arguments against its own schema before invoking its handler.
+  return tool as unknown as Tool;
+}
+
+/** Parameters every tool understands. */
+export const commonParams: Record<string, z.ZodType> = {
+  verbose: z.boolean().optional(),
+};
+
+/**
+ * Edits run one at a time, in the order they arrive: two moves (or a move and a write) running
+ * together would each check files the other is about to change.
+ */
+let editsDone: Promise<unknown> = Promise.resolve();
+
+function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
+  const next = editsDone.then(run);
+  editsDone = next.catch(() => undefined);
+  return next;
+}
+
+/** Validates args against the chosen action's own schema and runs it. */
+export async function callTool(tool: Tool, raw: Record<string, unknown>, ctx: Ctx): Promise<unknown> {
+  if (tool.direct) {
+    const parsed = z.object(tool.direct.params).safeParse(raw);
+    if (!parsed.success) throw new ToolError(`Invalid arguments for ${tool.name}: ${parsed.error.issues[0]?.message}.`);
+    return tool.direct.run(parsed.data, ctx);
+  }
+  if (Array.isArray(raw.ops)) return oneAtATime(() => runBatch(tool, raw, ctx));
+  const names = Object.keys(tool.actions);
+  const actionName = String(raw.action ?? (names.length === 1 ? names[0] : ""));
+  const action = tool.actions[actionName];
+  if (!action) {
+    if (!actionName) throw new ToolError(`${tool.name} needs an "action": one of ${names.join(", ")}.`);
+    throw new ToolError(`Unknown action "${actionName}" for ${tool.name}; use one of: ${names.join(", ")}.`);
+  }
+  const { action: _a, ops: _o, ...rest } = raw;
+  const args = parseArgs(tool, actionName, action, rest);
+  if (!action.edits) return runAction(tool, actionName, action, args, ctx);
+  return oneAtATime(async () => {
+    ctx.assertNotPaused();
+    return runAction(tool, actionName, action, args, ctx);
+  });
+}
+
+async function runAction(
+  tool: Tool,
+  actionName: string,
+  action: Action,
+  args: Record<string, unknown>,
+  ctx: Ctx,
+): Promise<unknown> {
+  if (action.run) return action.run(args, ctx);
+  if (action.editor) return action.edits ? editorEdit(ctx, action.editor, args) : ctx.editor.call(action.editor, args);
+  throw new ToolError(`${tool.name} ${actionName} is not implemented.`);
+}
+
+function parseArgs(
+  tool: Tool,
+  actionName: string,
+  action: Action,
+  rest: Record<string, unknown>,
+): Record<string, unknown> {
+  // scene and path name the same thing in different tools; take either where only one is known.
+  const params = action.params ?? {};
+  for (const [given, meant] of [
+    ["path", "scene"],
+    ["scene", "path"],
+  ] as const) {
+    if (rest[given] !== undefined && !(given in params) && meant in params && rest[meant] === undefined) {
+      rest = { ...rest, [meant]: rest[given] };
+      delete rest[given];
+    }
+  }
+  // Unknown names first: a wrong name (path for scene) is the likelier mistake than a bad value.
+  const known = new Set([...Object.keys(commonParams), ...Object.keys(action.params ?? {})]);
+  const unknown = Object.keys(rest).filter((k) => !known.has(k) && rest[k] !== undefined);
+  if (unknown.length) {
+    throw new ToolError(
+      `${tool.name} ${actionName} does not take ${unknown.map((k) => `"${k}"`).join(", ")}; it takes ${Object.keys(action.params ?? {}).join(", ") || "no parameters"} (godot_help {tool: "${tool.name}", action: "${actionName}"} explains them).`,
+    );
+  }
+  const schema = z.object({ ...commonParams, ...(action.params ?? {}) });
+  const parsed = schema.safeParse(rest);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue?.path.length ? `"${issue.path.join(".")}"` : "arguments";
+    throw new ToolError(
+      `Invalid ${where} for ${tool.name} ${actionName}: ${issue?.message ?? "bad value"}. See godot_help {tool: "${tool.name}", action: "${actionName}"}.`,
+    );
+  }
+  return parsed.data as Record<string, unknown>;
+}
+
+/**
+ * Runs editor-backed edit actions as one undo action in the editor. Arguments given beside `ops`
+ * (scene, node, …) apply to every op whose action takes them and that does not set its own; so
+ * does `action`, for ops without one.
+ */
+async function runBatch(tool: Tool, raw: Record<string, unknown>, ctx: Ctx): Promise<unknown> {
+  ctx.assertNotPaused();
+  const {
+    action: shared_action,
+    ops,
+    ...shared
+  } = raw as { action?: unknown; ops: unknown[] } & Record<string, unknown>;
+  const batchable = Object.keys(tool.actions).filter((name) => tool.actions[name]!.editor && tool.actions[name]!.edits);
+  const used = new Set<string>();
+  const calls = ops.map((op, i) => {
+    if (typeof op !== "object" || op === null) {
+      throw new ToolError(`ops[${i}] must be an object with an "action".`);
+    }
+    const { action: own, ...rest } = op as Record<string, unknown>;
+    const name = own ?? shared_action;
+    if (name === undefined) {
+      throw new ToolError(
+        `ops[${i}] has no "action"; give each op one (${batchable.join(", ")}) or put one action beside ops for all of them.`,
+      );
+    }
+    const action = tool.actions[String(name)];
+    if (!action?.editor || !action.edits) {
+      const kind = action ? "cannot be batched" : "does not exist";
+      const set = batchable.includes("set")
+        ? ` (several properties: one {action: "set", property, value} op each)`
+        : "";
+      throw new ToolError(`ops[${i}]: action "${String(name)}" ${kind}; ops take ${batchable.join(", ")}${set}.`);
+    }
+    const params = { ...commonParams, ...(action.params ?? {}) };
+    const given = { ...rest };
+    for (const [key, value] of Object.entries(shared)) {
+      // scene and path name the same thing in different tools (see parseArgs).
+      const meant = key in params ? key : ({ scene: "path", path: "scene" } as Record<string, string>)[key];
+      if (meant === undefined || !(meant in params)) continue;
+      used.add(key);
+      if (given[key] === undefined && given[meant] === undefined) given[meant] = value;
+    }
+    return { method: action.editor, params: parseArgs(tool, String(name), action, given) };
+  });
+  const unused = Object.keys(shared).filter((key) => !used.has(key) && shared[key] !== undefined);
+  if (unused.length) {
+    throw new ToolError(
+      `No op in this ${tool.name} batch takes ${unused.map((k) => `"${k}"`).join(", ")}; move it into the ops that need it.`,
+    );
+  }
+  return editorEdit(ctx, "batch", { ops: calls, name: `${tool.name} batch (${calls.length} ops)` });
+}
