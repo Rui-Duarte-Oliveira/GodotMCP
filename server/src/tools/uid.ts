@@ -23,7 +23,7 @@ export default defineTool({
       run: async (a, ctx) => u.check(ctx, a),
     },
     repair: {
-      desc: "Fix what check finds (dry_run: true to preview): create sidecars, retarget references by path hint, re-id duplicates.",
+      desc: "Fix what check finds (dry_run: true to preview): create sidecars, retarget references by path hint, re-id duplicates. Newly generated UIDs vary between runs.",
       params: { dry_run: z.boolean().optional() },
       edits: true,
       run: async (a, ctx) => u.repair(ctx, a.dry_run ?? false),

@@ -147,8 +147,7 @@ async function startWorker(ctx: Ctx): Promise<ChildProcess> {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, GODOT_MCP_WORKER: "1" },
   });
-  (child as ChildProcess & { lspPort: number }).lspPort = lspPort;
-  return child;
+  return Object.assign(child, { lspPort });
 }
 
 /**

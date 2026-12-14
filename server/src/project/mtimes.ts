@@ -6,8 +6,12 @@ const SAVED_EXTS = [".tscn", ".scn", ".tres", ".res"];
 
 /** Modification times of the project's scenes and resources, to see what the editor wrote. */
 export function resourceTimes(project: Project): Map<string, number> {
+  return modificationTimes(project, SAVED_EXTS);
+}
+
+function modificationTimes(project: Project, extensions: string[]): Map<string, number> {
   const out = new Map<string, number>();
-  for (const abs of projectFiles(project.root, SAVED_EXTS)) {
+  for (const abs of projectFiles(project.root, extensions)) {
     try {
       out.set(abs, statSync(abs).mtimeMs);
     } catch {
@@ -23,19 +27,17 @@ export function writtenSince(project: Project, before: Map<string, number>): str
 }
 
 /** Files the editor reads as they are (not imported): it reloads them when they change. */
-const SOURCE_EXTS = [
-  ".gd",
-  ".cs",
-  ".tscn",
-  ".scn",
-  ".tres",
-  ".res",
-  ".gdshader",
-  ".gdshaderinc",
-  ".gdextension",
-  ".json",
-  ".cfg",
-];
+const SOURCE_EXTS = [".gd", ".cs", ...SAVED_EXTS, ".gdshader", ".gdshaderinc", ".gdextension", ".json", ".cfg"];
+
+/** Modification times of the project's source files (scripts, scenes, resources, data). */
+export function sourceTimes(project: Project): Map<string, number> {
+  return modificationTimes(project, SOURCE_EXTS);
+}
+
+/** Source files created or changed since `before` (sourceTimes), as absolute paths. */
+export function sourceChangedSince(project: Project, before: Map<string, number>): string[] {
+  return [...sourceTimes(project)].filter(([abs, t]) => before.get(abs) !== t).map(([abs]) => abs);
+}
 
 /**
  * Modification times of the files the editor reads as they are, as of when the editor connected,
@@ -51,15 +53,7 @@ export class DiskTimes {
   }
 
   snapshot(): void {
-    const times = new Map<string, number>();
-    for (const abs of projectFiles(this.project.root, SOURCE_EXTS)) {
-      try {
-        times.set(abs, statSync(abs).mtimeMs);
-      } catch {
-        // Vanished meanwhile.
-      }
-    }
-    this.times = times;
+    this.times = sourceTimes(this.project);
   }
 
   /** Records the current time of files the server wrote, saved through the editor or touched. */

@@ -390,19 +390,30 @@ export function searchApi(api: Api, text: string, limit: number): SearchHit[] {
   const qClass = dot > 0 ? q.slice(0, dot) : undefined;
   const qName = dot > 0 ? q.slice(dot + 1) : q;
   const tokens = qName.split(/[\s_]+/).filter(Boolean);
+  const phrase = tokens.join("_");
+  const words = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
   const nameScore = (name: string): number => {
     const n = name.toLowerCase();
     if (!qName) return 10;
     if (n === qName) return 100;
     if (n.startsWith(qName)) return 60;
     if (n.includes(qName)) return 40;
-    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-    return tokens.length && tokens.every((t) => words.includes(t)) ? 20 : 0;
+    if (n === phrase) return 35;
+    const parts = words(name);
+    return tokens.length && tokens.every((t) => parts.includes(t)) ? 20 : 0;
   };
   const descScore = (desc: string): number => {
     if (qClass || !tokens.length) return 0;
     const d = desc.toLowerCase();
     return tokens.every((t) => d.includes(t)) ? 3 : 0;
+  };
+  // "play animation" names AnimationPlayer.play, but "set text" must not boost TextMesh.offset.
+  const classMemberScore = (classWords: string[], name: string): number => {
+    if (!classWords.length) return 0;
+    const member = name.toLowerCase().split("_").filter(Boolean);
+    if (!member.length || !member.every((word) => tokens.includes(word))) return 0;
+    const rest = tokens.filter((t) => !member.includes(t));
+    return rest.length && rest.every((t) => classWords.some((word) => word.startsWith(t))) ? 30 : 0;
   };
   const scored: Array<SearchHit & { score: number }> = [];
   for (const cls of api.classes.values()) {
@@ -411,9 +422,10 @@ export function searchApi(api: Api, text: string, limit: number): SearchHit[] {
       const cs = nameScore(cls.name) || descScore(cls.brief);
       if (cs) scored.push({ name: cls.name, kind: "class", brief: brief(cls.brief), score: cs + 5 });
     }
+    const classWords = !qClass && tokens.length > 1 ? words(cls.name).split("_") : [];
     for (const m of cls.members) {
       if (m.accessor || m.kind === "operator" || m.kind === "constructor") continue;
-      const s = nameScore(m.name) || descScore(m.desc);
+      const s = Math.max(nameScore(m.name), classMemberScore(classWords, m.name)) || descScore(m.desc);
       if (s) scored.push({ name: `${cls.name}.${m.name}`, kind: m.kind, brief: brief(m.desc) || m.sig, score: s });
     }
   }

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import type { Ctx } from "../context.ts";
+import { versionAtLeast } from "../config.ts";
+import { callScope, type Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { capped, listed, removeEmptyDirs } from "./fs_helpers.ts";
 import { deleteSet } from "./deps.ts";
@@ -274,15 +275,32 @@ export async function move(ctx: Ctx, from: string, to: string): Promise<Record<s
   const where = (p: string) => (inside(p) ? dst + p.slice(src.length) : p);
   const moving = folder ? everyFile(srcAbs).map((a) => ctx.project.res(a)) : index.all.filter(inside);
   if (!folder && !moving.includes(src)) moving.unshift(src);
-  const open = ctx.editor.connected ? await ctx.editor.call<Array<{ path: string }>>("editor.open_scenes") : [];
-  const openMoved = open.map((s) => s.path).filter((p) => moving.includes(p));
-  if (openMoved.length)
-    fail(`${openMoved.join(", ")} is open in the editor; close it first (godot_editor), then move it.`);
   const edits = referenceEdits(index, src, dst, folder, inside, where);
-  await ctx.files.moveMany(
-    moving.map((file) => ({ from: file, to: where(file) })),
-    edits,
-  );
+  const { tabs, current } = await sceneTabs(ctx, (path) => moving.includes(path), "move", edits);
+  const closed: string[] = [];
+  let moved = false;
+  try {
+    for (const scene of tabs) {
+      await ctx.editor.call("editor.close", { scene });
+      closed.push(scene);
+    }
+    await ctx.files.moveMany(
+      moving.map((file) => ({ from: file, to: where(file) })),
+      edits,
+    );
+    moved = true;
+  } finally {
+    // files.changed starts a scan. Let Godot index new folders before it loads the tabs' dependencies.
+    if (closed.length) await ctx.files.settle();
+    if (closed.length && current && !closed.includes(current)) closed.push(current);
+    for (const path of closed) {
+      const scene = moved ? where(path) : path;
+      // The disk operation is final. A failed reopen must not hide its result or skip other tabs.
+      await ctx.editor.call("editor.open", { scene, reopened_from: path }).catch((error: Error) => {
+        callScope.getStore()?.warnings.push(`Reopen ${scene} in the editor: ${error.message}`);
+      });
+    }
+  }
   if (folder) removeEmptyDirs(srcAbs);
   const uid = index.pathToUid.get(src);
   return {
@@ -344,13 +362,46 @@ export async function remove(ctx: Ctx, paths: string[], force = false): Promise<
       if (isSidecar(file)) sidecars++;
     }
   }
+  const { tabs: closed } = await sceneTabs(ctx, (p) => targets.some((t) => p === t || p.startsWith(`${t}/`)), "delete");
+  for (const scene of closed) await ctx.editor.call("editor.close", { scene });
   await ctx.files.deleteMany(targets);
   const folders = roots.some((r) => r.endsWith("/"));
   return {
     deleted: targets.map((t) => (roots.includes(`${t}/`) ? `${t}/` : t)),
     ...(folders ? { files, sidecars } : {}),
+    ...(closed.length ? { closed } : {}),
     ...(users.length ? { broken: usesObject(groups, 20) } : {}),
   };
+}
+
+/** Check reference edits too, before closing any tab and losing its undo history. */
+async function sceneTabs(
+  ctx: Ctx,
+  affected: (path: string) => boolean,
+  action: "move" | "delete",
+  rewrites: { path: string }[] = [],
+) {
+  const scenes = ctx.editor.running
+    ? await ctx.editor.call<Array<{ path: string; dirty: boolean; current: boolean }>>("editor.open_scenes")
+    : [];
+  const current = scenes.find((s) => s.current)?.path;
+  const canClose = versionAtLeast((ctx.editor.info?.godot_version ?? "").replace(/[^\d.].*$/, ""), "4.5.0");
+  const touched = scenes.filter((s) => affected(s.path) || rewrites.some((edit) => edit.path === s.path));
+  const dirty = touched.filter((s) => s.dirty).map((s) => s.path);
+  if (dirty.length)
+    fail(
+      `${listed(dirty)} ${dirty.length === 1 ? "is" : "are"} open in the editor with unsaved changes; save or discard ${dirty.length === 1 ? "it" : "them"} (godot_editor close {discard: true}), then ${action}.`,
+    );
+  // Reloading a rewritten scene in place while its dependencies move can leave stale
+  // instances or crash Godot 4.6. Reopen it from disk with the moved tabs when possible.
+  const open = canClose ? touched : touched.filter((s) => affected(s.path));
+  const one = open.length === 1;
+  if (open.length && !canClose)
+    fail(
+      `${listed(open.map((s) => s.path))} ${one ? "is" : "are"} open in the editor; close ${one ? "its tab" : "their tabs"} first, then ${action}.`,
+    );
+  const tabs = open.sort((a, b) => Number(a.current) - Number(b.current)).map((s) => s.path);
+  return { tabs, current };
 }
 
 /** Brings back files deleted by the server (with sidecars, or a folder's files) from the session backups. */

@@ -8,7 +8,7 @@ export function helpTool(tools: Tool[]): Tool {
   return defineTool({
     name: "godot_help",
     summary:
-      'Parameters and examples of a tool\'s actions: {tool: "godot_node", action: "set"}. Without action: all actions of the tool.',
+      'Without action: every action of a tool with its parameters. With action: that one, e.g. {tool: "godot_node", action: "set"}.',
     actions: {},
     direct: {
       params: { tool: z.string(), action: z.string().optional() },

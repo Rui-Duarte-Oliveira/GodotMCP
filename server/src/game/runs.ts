@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { EditorClient } from "../editor/client.ts";
 import { fail, ToolError } from "../errors.ts";
+import { stripAnsi } from "../godot-text.ts";
 import { RuntimeHub } from "./hub.ts";
 
 export interface Run {
@@ -11,6 +12,7 @@ export interface Run {
    *  "process": spawned by this server, talks through the RuntimeHub. */
   kind: "editor" | "process";
   child?: ChildProcess;
+  background?: boolean;
   /** Editor debugger session id of an editor run. */
   debugSession?: number;
   startedAt: number;
@@ -93,7 +95,7 @@ export class Runs {
     for (const e of entries as Array<{ level?: string; text?: string; stack?: string[] } | null>) {
       if (typeof e !== "object" || e === null) continue;
       const level = e.level === "error" || e.level === "warning" ? e.level : "info";
-      const text = String(e.text ?? "");
+      const text = stripAnsi(String(e.text ?? ""));
       if (level !== "info")
         this.push(run, { stream: "game", level, text, ...(Array.isArray(e.stack) ? { stack: e.stack } : {}) });
       else for (const line of text.split("\n")) this.push(run, { stream: "game", level, text: line });

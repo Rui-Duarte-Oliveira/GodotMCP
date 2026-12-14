@@ -5,45 +5,72 @@ extends RefCounted
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
+const McpScriptTabs := preload("res://addons/godot_mcp/editor/content/script_tabs.gd")
 
 var ctx: McpContext
-## Before Godot 4.7 the editor cannot list unsaved scenes. Like the editor itself, a scene counts as
-## unsaved when its undo history's version moved since its last save: {path: version at save}.
-var _saved_versions := {}
+var _scripts := McpScriptTabs.new()
+## Hash of each open scene's file as the editor loaded or last saved it: {path: sha256}.
+var _disk := {}
+## Undo history of each scene tab shown since it was loaded: {path: history id}.
+var _histories := {}
+## Resource edits go into the global history and can make Play rewrite a clean tab.
+var _global_version := 0
+## The scene tabs, before Godot 4.7, which cannot list unsaved scenes otherwise.
+var _tabs: TabBar
+## Scenes the editor saved since the last check_save().
+var _saved: Array = []
 
 
 func setup() -> void:
+	_scripts.setup(ctx.plugin)
+	_global_version = _global_history().get_version()
+	if not EditorInterface.has_method("get_unsaved_scenes"):
+		var base := EditorInterface.get_base_control()
+		var holder: Node = base.find_children("*", "EditorSceneTabs", true, false)[0]
+		_tabs = holder.find_children("*", "TabBar", true, false)[0]
+	_sync_tabs()
+	ctx.plugin.scene_changed.connect(_sync_tabs)
 	ctx.plugin.scene_saved.connect(_on_scene_saved)
-	ctx.plugin.scene_closed.connect(_forget_saved)
+	ctx.plugin.scene_closed.connect(_on_scene_closed)
 
 
 func teardown() -> void:
-	if ctx.plugin.scene_saved.is_connected(_on_scene_saved):
-		ctx.plugin.scene_saved.disconnect(_on_scene_saved)
-	if ctx.plugin.scene_closed.is_connected(_forget_saved):
-		ctx.plugin.scene_closed.disconnect(_forget_saved)
+	_scripts.teardown(ctx.plugin)
+	ctx.plugin.scene_changed.disconnect(_sync_tabs)
+	ctx.plugin.scene_saved.disconnect(_on_scene_saved)
+	ctx.plugin.scene_closed.disconnect(_on_scene_closed)
 
 
 func methods() -> Dictionary:
 	return {
 		"editor.open_scenes": open_scenes,
 		"files.changed": files_changed,
+		"files.check_save": check_save,
+		"files.check_play": check_play,
+		"files.may_save": may_save,
+		"files.saved": saved,
+		"files.save_failed": save_failed,
+		"files.reload_scene": reload_scene,
 		"files.refresh": refresh,
 		"files.backed_up": backed_up,
 		"files.settle": settle,
 		"files.edited_by_others": edited_by_others,
 		"files.stale_uids": stale_uids,
+		"files.unsaved_scripts": unsaved_scripts,
+		"files.changed_on_disk": changed_on_disk,
 	}
 
 
 ## Which of these open scenes may hold edits the agent did not make; a save writes those too, so
-## revert must ask before it discards them. Only the current scene's undo history can be read, so
-## any other open scene counts as edited by someone else.
+## revert must ask before it discards them. A scene whose undo history is unknown counts as edited
+## by someone else, and so does an unsaved one without undo actions (mark_scene_as_unsaved).
 func edited_by_others(p: Dictionary) -> Variant:
+	_sync_tabs()
+	var unsaved := _unsaved_scenes()
 	var out: Array = []
 	for path: String in p.get("paths", []):
 		var history := _history_of(path)
-		if history == null:
+		if history == null or (unsaved.has(path) and not history.has_undo()):
 			out.append(path)
 			continue
 		for i in history.get_current_action() + 1:
@@ -107,6 +134,8 @@ func files_changed(p: Dictionary) -> Variant:
 	var conflicts: Array = []
 	# A snippet may have saved an open scene through the editor itself; reloading that tab would
 	# throw away its undo history. Open scenes changed behind the editor's back get its own prompt.
+	var resources: Array = ctx.server.methods["resource.unsaved"].call({})
+	var scripts := _scripts.unsaved()
 	var from_snippet := bool(p.get("refresh_cache", false))
 	for path in paths:
 		path = str(path)
@@ -120,15 +149,26 @@ func files_changed(p: Dictionary) -> Variant:
 			continue
 		if FileAccess.file_exists(path):
 			fs.update_file(path)
-		if from_snippet and open.has(path):
+			# In a new folder update_file() can leave a UID pointing to the deleted
+			# file until the scan, too late for the parent scene reload below.
+			if path.get_extension() in ["tscn", "scn", "tres", "res"]:
+				var uid := ResourceLoader.get_resource_uid(path)
+				if ResourceUID.has_id(uid):
+					var old := ResourceUID.get_id_path(uid)
+					if old in paths and not FileAccess.file_exists(old):
+						ResourceUID.set_id(uid, path)
+		if resources.has(path) or scripts.has(path):
+			conflicts.append(path)
+		elif from_snippet and open.has(path):
 			if dirty.has(path):
 				conflicts.append(path)
 		elif open.has(path) and not dirty.has(path) and FileAccess.file_exists(path):
 			# Reloading a scene whose file was deleted (a revert removing a scene it created) crashes 4.4.
-			# The reload starts a new history; a version saved in the old one means nothing there.
-			_forget_saved(path)
-			EditorInterface.reload_scene_from_path(path)
-			reloaded.append(path)
+			var loaded := await reload_scene({"path": path})
+			if ctx.is_err(loaded):
+				conflicts.append(path)
+			else:
+				reloaded.append(path)
 		elif path.ends_with(".gd") or path.ends_with(".gdshader"):
 			reload_from_disk(path)
 		elif (
@@ -140,16 +180,20 @@ func files_changed(p: Dictionary) -> Variant:
 			# rewrite): later loads must see the file. update_file() above records the new
 			# modification time, so the scan would not reload it.
 			ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+			ctx.server.methods["resource.reloaded"].call({"path": path})
 	# project.godot lives in ProjectSettings; without this the editor would save the old values back.
 	if paths.has("res://project.godot") and ctx.server.methods.has("project.reload"):
-		ctx.server.methods["project.reload"].call({})
+		var result: Variant = ctx.server.methods["project.reload"].call(p)
+		if ctx.is_err(result):
+			return result
 	fs.scan()
 	return {"reloaded": reloaded, "conflicts": conflicts}
 
 
 ## Brings every loaded script and shader in line with the disk, like the editor does when its
 ## window regains focus. `classes` ({name: path} from the files on disk) are registered and
-## waited for when the editor's class list lacks them. Returns the paths reloaded.
+## waited for when the editor's class list lacks them. Returns the paths reloaded, and as conflicts
+## scripts edited both on disk and in the script editor.
 func refresh(p: Dictionary) -> Variant:
 	var fs := EditorInterface.get_resource_filesystem()
 	var reloaded: Array = []
@@ -157,6 +201,7 @@ func refresh(p: Dictionary) -> Variant:
 		if (path.ends_with(".gd") or path.ends_with(".gdshader")) and reload_from_disk(path):
 			fs.update_file(path)
 			reloaded.append(path)
+	var conflicts := _scripts.conflicts()
 	var wanted: Dictionary = p.get("classes", {})
 	var missing := _missing_classes(wanted)
 	if not missing.is_empty():
@@ -176,7 +221,23 @@ func refresh(p: Dictionary) -> Variant:
 				and Time.get_ticks_msec() < deadline
 			):
 				await tree.process_frame
-	return {"reloaded": reloaded}
+	return {"reloaded": reloaded, "conflicts": conflicts}
+
+
+func changed_on_disk(_p: Dictionary) -> Array:
+	_sync_tabs()
+	var changed: Array = ctx.server.methods["resource.conflicts"].call({"disk_only": true})
+	changed.append_array(_scripts.conflicts())
+	for path: String in _disk:
+		if FileAccess.file_exists(path) and _disk[path] != FileAccess.get_sha256(path):
+			changed.append(path)
+	return changed
+
+
+## Paths of scripts with unsaved changes in the script editor; a server write to one would be
+## overwritten when the developer saves it there.
+func unsaved_scripts(_p: Dictionary) -> Variant:
+	return _scripts.unsaved()
 
 
 ## Files whose .uid sidecar holds another uid than the editor has cached for them (a sidecar fixed
@@ -202,7 +263,7 @@ func reload_from_disk(path: String) -> bool:
 	if (
 		not ResourceLoader.has_cached(path)
 		or not FileAccess.file_exists(path)
-		or _unsaved_in_script_editor(path)
+		or _scripts.unsaved().has(path)
 	):
 		return false
 	var res := ResourceLoader.load(path)
@@ -225,42 +286,204 @@ func _unsaved_scenes() -> Dictionary:
 		for path in EditorInterface.call("get_unsaved_scenes"):
 			dirty[_real_scene_path(path)] = true
 		return dirty
-	# Only the current scene's history can be read. One not saved while this plugin ran counts as
-	# dirty if it has undo history, so an agent never writes over edits the developer may not have
-	# saved.
-	var current := EditorInterface.get_edited_scene_root()
-	var history := _history_of(current.scene_file_path if current != null else "")
-	if history != null:
-		var path := current.scene_file_path
-		var unsaved: bool = (
-			history.get_version() != _saved_versions[path]
-			if _saved_versions.has(path)
-			else history.has_undo()
-		)
-		if unsaved:
+	# The editor marks their tabs. A title is the file's name, with its folder or extension only
+	# when another tab has the same one.
+	var open := ctx.open_scene_paths()
+	for i in _tabs.tab_count:
+		var title := _tabs.get_tab_title(i)
+		if not title.ends_with("(*)"):
+			continue
+		var name := title.trim_suffix("(*)")
+		# A root-relative title can also be the suffix of a longer path.
+		var exact := "res://" + name
+		var matches: Array[String] = []
+		for path in open:
+			if path == exact or path.get_basename() == exact:
+				matches.assign([path])
+				break
+			if path.ends_with("/" + name) or path.get_basename().ends_with("/" + name):
+				matches.append(path)
+		for path in matches:
 			dirty[path] = true
 	return dirty
 
 
-## The undo history of `path` if it is the current scene (other tabs' histories cannot be reached).
+## The undo history of `path`, or null if its tab was not shown since it was loaded.
 func _history_of(path: String) -> UndoRedo:
-	var root := EditorInterface.get_edited_scene_root()
-	if path.is_empty() or root == null or root.scene_file_path != path:
+	if not _histories.has(path):
 		return null
-	var ur: EditorUndoRedoManager = ctx.plugin.get_undo_redo()
-	return ur.get_history_undo_redo(ur.get_object_history_id(root))
+	return ctx.plugin.get_undo_redo().get_history_undo_redo(int(_histories[path]))
+
+
+func _track(path: String) -> void:
+	_disk[path] = FileAccess.get_sha256(path) if FileAccess.file_exists(path) else ""
+
+
+## Records the file of every tab not known yet and forgets closed tabs. The first scene_changed
+## after startup lists all restored tabs, also those not shown yet. A new root in a known tab is no
+## reload: Godot rebuilds a scene from memory once a sub-scene of it was saved.
+func _sync_tabs(_root: Node = null) -> void:
+	var open := ctx.open_scene_paths()
+	for path in open:
+		if not path.is_empty() and not _disk.has(path):
+			_track(path)
+	for path: String in _disk.keys():
+		if not open.has(path):
+			_forget(path)
+	var root := EditorInterface.get_edited_scene_root()
+	if root != null and not root.scene_file_path.is_empty():
+		_histories[root.scene_file_path] = ctx.plugin.get_undo_redo().get_object_history_id(root)
+
+
+func reload_scene(p: Dictionary) -> Dictionary:
+	var path := str(p.path)
+	if (
+		not FileAccess.file_exists(path)
+		or not ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) is PackedScene
+	):
+		return ctx.err("Cannot load %s; fix the file before reloading." % path)
+	if not await ctx.reload_tab(path):
+		return ctx.err("The editor did not reload %s; reload it there before editing it." % path)
+	_track(path)
+	return {"reloaded": path}
+
+
+## The open scenes that saving everything (save_all, play, quit) may write.
+func may_save(p: Dictionary) -> Array:
+	if p.get("play", false) and not EditorInterface.get_editor_settings().get_setting(
+		"run/auto_save/save_before_running"
+	):
+		return []
+	# Godot 4.4 rewrites every tab, edited or not.
+	var paths := _unsaved_scenes()
+	if Engine.get_version_info().hex < 0x040600:
+		for path in ctx.open_scene_paths():
+			paths[path] = true
+	# Play also rewrites the active scene when a separate resource has unsaved edits.
+	var current := ctx.current_scene_path()
+	if p.get("play", false):
+		if not current.is_empty():
+			paths[current] = true
+		for script in EditorInterface.get_script_editor().get_open_scripts():
+			if (
+				script != null
+				and script.resource_path.begins_with("res://")
+				and script.resource_path.ends_with(".gd")
+			):
+				paths[script.resource_path] = true
+	return paths.keys()
+
+
+func _global_history() -> UndoRedo:
+	return ctx.plugin.get_undo_redo().get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
+
+
+## On 4.6+ a clean active tab can follow the disk unless resource edits may force a save.
+func check_play(p: Dictionary) -> Dictionary:
+	var conflict := check_save(p)
+	if not ctx.is_err(conflict) or Engine.get_version_info().hex < 0x040600:
+		return conflict
+	var current := ctx.current_scene_path()
+	if (
+		not conflict.has("path")
+		or conflict.path != current
+		or _unsaved_scenes().has(current)
+		or _global_history().get_version() != _global_version
+	):
+		return conflict
+	var result := await reload_scene({"path": current})
+	if ctx.is_err(result):
+		return result
+	return check_save(p)
+
+
+## Refuses a save that would overwrite a file changed since the editor loaded or saved it.
+func check_save(p: Dictionary) -> Dictionary:
+	_saved.clear()
+	# Saving a scene also saves unrelated script tabs, including on Save As and Play.
+	var scripts := _scripts.conflicts()
+	if not scripts.is_empty():
+		return ctx.err(
+			(
+				"%s changed on disk and in the script editor; ask the developer which to keep "
+				+ "(to discard editor edits, use godot_editor script, then dialog with the "
+				+ "reload button and discard: true)."
+			)
+			% scripts[0]
+		)
+	var conflict: Dictionary = ctx.server.methods["resource.check_save"].call({})
+	if ctx.is_err(conflict):
+		return conflict
+	var paths: Array = p.get("paths", Array(ctx.open_scene_paths()))
+	for path: String in paths:
+		if not _disk.has(path) or bool(p.get("overwrite", false)):
+			continue
+		if not FileAccess.file_exists(path) or _disk[path] != FileAccess.get_sha256(path):
+			var message := (
+				"%s changed on disk since the editor loaded it; use godot_editor open with"
+				+ " reload: true or save that scene with overwrite: true."
+			)
+			return {"_error": message % path, "path": path}
+	return {}
+
+
+## The scenes saved since the last check_save(). A lambda in methods() would keep this module, and
+## through it the whole plugin, from being freed.
+func saved(_p: Dictionary) -> Array:
+	return _saved.duplicate()
+
+
+## A failed write can still leave the tab marked clean. Keep those edits open for a retry.
+func save_failed(p: Dictionary) -> Dictionary:
+	if p.get("play", false) and EditorInterface.is_playing_scene():
+		EditorInterface.stop_playing_scene()
+	var current := ctx.current_scene_path()
+	var open := ctx.open_scene_paths()
+	var tree := ctx.plugin.get_tree()
+	for path: String in p.paths:
+		if not open.has(path):
+			continue
+		if ctx.current_scene_path() != path:
+			EditorInterface.open_scene_from_path(path)
+			# Before 4.7 Godot ignores a second tab switch in the same frame.
+			await tree.process_frame
+		if ctx.current_scene_path() == path:
+			EditorInterface.mark_scene_as_unsaved()
+	if current != ctx.current_scene_path() and open.has(current):
+		EditorInterface.open_scene_from_path(current)
+		await tree.process_frame
+	# Older editors refresh the tab titles on a later frame.
+	for i in 30:
+		var dirty := _unsaved_scenes()
+		if p.paths.all(func(path: String) -> bool: return dirty.has(path)):
+			if current != ctx.current_scene_path():
+				return ctx.err("Saving failed; switch back to %s before editing." % current)
+			return {}
+		await tree.process_frame
+	return ctx.err(
+		"Saving failed for %s; keep the editor open and retry before closing any tabs."
+		% ", ".join(PackedStringArray(p.paths))
+	)
 
 
 func _on_scene_saved(path: String) -> void:
-	var history := _history_of(path)
-	if history != null:
-		_saved_versions[path] = history.get_version()
-	else:
-		_saved_versions.erase(path)
+	_global_version = _global_history().get_version()
+	_track(path)
+	if not _saved.has(path):
+		_saved.append(path)
+	# A save as emits this before the tab takes its new path.
+	_sync_tabs.call_deferred()
 
 
-func _forget_saved(path: String) -> void:
-	_saved_versions.erase(path)
+## Godot reloads a tab by closing and opening it; for one in the background 4.7 emits only this.
+func _on_scene_closed(path: String) -> void:
+	_forget(path)
+	_sync_tabs.call_deferred()
+
+
+func _forget(path: String) -> void:
+	_disk.erase(path)
+	_histories.erase(path)
 
 
 ## Names in `wanted` ({name: path}) that the editor's global class list lacks or maps elsewhere.
@@ -271,16 +494,6 @@ func _missing_classes(wanted: Dictionary) -> Array:
 	return wanted.keys().filter(
 		func(name: String) -> bool: return known.get(name, "") != str(wanted[name])
 	)
-
-
-func _unsaved_in_script_editor(path: String) -> bool:
-	var scripts := EditorInterface.get_script_editor().get_open_scripts()
-	var editors := EditorInterface.get_script_editor().get_open_script_editors()
-	for i in mini(scripts.size(), editors.size()):
-		if scripts[i] != null and scripts[i].resource_path == path:
-			var code := editors[i].get_base_editor() as TextEdit
-			return code != null and code.get_version() != code.get_saved_version()
-	return false
 
 
 ## The real path for a path an engine list of open scenes gives (see ctx.open_scene_paths).

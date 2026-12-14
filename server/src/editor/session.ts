@@ -13,6 +13,14 @@ export class Session {
   private idleTimer: NodeJS.Timeout | undefined;
   /** Files written by the server in this session (set by SafeFiles). */
   written: Set<string> = new Set();
+  /** Files whose current state the server knows without having written them (saved by the editor for it). */
+  known: Set<string> = new Set();
+  /** Modification times of the project's source files when this session began (see outside). */
+  private startTimes: Map<string, number> | undefined;
+  /** Takes that snapshot; set by Ctx, since the session does not know the project. */
+  snapshot: () => Map<string, number> | undefined = () => undefined;
+  /** res:// paths of source files created or changed since a snapshot; set by Ctx. */
+  changedSince: (times: Map<string, number>) => string[] = () => [];
   /** Ids of every session started by this process, newest last, for revert. */
   readonly history: string[] = [];
   /** Sessions of this process that ended after writing files, oldest first. */
@@ -47,6 +55,8 @@ export class Session {
     const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-");
     this.id = `${stamp}-${randomBytes(2).toString("hex")}`;
     this.startedAt = now.getTime();
+    this.startTimes = this.snapshot();
+    this.known = new Set();
     this.history.push(this.id);
     if (this.editor.connected) this.editor.notify("session.begin", { session: this.id });
     this.touch();
@@ -97,17 +107,35 @@ export class Session {
     clearTimeout(this.idleTimer);
     const summary = { session: this.id, files: [...this.written] };
     this.editor.notify("session.end", { ...summary, reason });
-    const earlier = this.earlier();
+    const outside = this.outside();
+    const earlier = this.earlierCounts();
     if (summary.files.length) this.past.push(summary);
     this.id = "";
     this.written = new Set();
-    return earlier ? { ...summary, earlier } : summary;
+    this.startTimes = undefined;
+    return { ...summary, ...outside, ...(earlier ? { earlier } : {}) };
+  }
+
+  /**
+   * Source files created or changed since this session began that the server did not write (edits
+   * by other tools or the developer): not backed up, so revert cannot restore them.
+   */
+  outside(): { outside?: string[]; outside_count?: number } {
+    if (!this.active || !this.startTimes) return {};
+    const paths = this.changedSince(this.startTimes).filter((path) => !this.written.has(path) && !this.known.has(path));
+    if (!paths.length) return {};
+    return { outside: paths.slice(0, 20), ...(paths.length > 20 ? { outside_count: paths.length } : {}) };
   }
 
   /**
    * Files written by earlier sessions of this process, by session id. A long piece of work spans
    * several sessions (each ends after idle_seconds), and revert takes one session at a time.
    */
+  earlierCounts(): Record<string, number> | undefined {
+    return this.past.length ? Object.fromEntries(this.past.map((s) => [s.session, s.files.length])) : undefined;
+  }
+
+  /** Like earlierCounts, with up to 20 files of each session. */
   earlier(): Record<string, string[]> | undefined {
     if (!this.past.length) return undefined;
     return Object.fromEntries(this.past.map((s) => [s.session, capped(s.files, 20)]));
@@ -117,5 +145,8 @@ export class Session {
 interface Summary {
   session: string;
   files: string[];
-  earlier?: Record<string, string[]>;
+  outside?: string[];
+  outside_count?: number;
+  /** File counts of earlier sessions of this process (status lists their files). */
+  earlier?: Record<string, number>;
 }

@@ -3,14 +3,19 @@ import { defineTool } from "./registry.ts";
 
 const tree = {
   scene: z.string().optional().describe("res:// scene (default: current)"),
-  node: z.string().describe("AnimationTree path in the scene"),
+  node: z.string().optional().describe("AnimationTree path in the scene"),
+  path: z.string().optional().describe("a .tres whose root is the graph (instead of node); save with godot_resource"),
 };
-const graph = { ...tree, parent: z.string().optional().describe('nested graph path, "" = tree root, "Move/Blend"') };
+const graph = {
+  ...tree,
+  parent: z.string().optional().describe('nested graph path, "" = tree root, "Move/Blend"'),
+};
 
 export default defineTool({
   name: "godot_animtree",
   toolset: "content",
-  summary: "AnimationTree state machines and blend trees: states/nodes, transitions/connections, parameters.",
+  summary:
+    "AnimationTree state machines, blend trees and blend spaces, in a scene's tree (node) or a .tres (path): states/nodes/points, transitions/connections, parameters.",
   actions: {
     read: {
       desc: "States and transitions, or nodes and connections, of the graph at parent.",
@@ -24,20 +29,23 @@ export default defineTool({
       edits: true,
     },
     add: {
-      desc: "Add a state or blend node (type Animation, StateMachine, BlendTree, Blend2, OneShot, TimeScale…).",
+      desc: "Add a state or blend node (type Animation, StateMachine, BlendTree, Blend2, OneShot, TimeScale…); in a blend space, a point at position.",
       params: {
         ...graph,
-        name: z.string(),
+        name: z.string().optional(),
         type: z.string().optional(),
         animation: z.string().optional(),
-        position: z.string().optional(),
+        position: z
+          .union([z.string(), z.number()])
+          .optional()
+          .describe("graph position Vector2; blend point: a number (1D) or Vector2 (2D)"),
       },
       example: { node: "Tree", name: "run", type: "Animation", animation: "run" },
       editor: "animtree.add",
       edits: true,
     },
     remove: {
-      desc: "Remove a state or node with its transitions/connections.",
+      desc: "Remove a state or node with its transitions/connections, or a blend point (its animation or index).",
       params: { ...graph, name: z.string() },
       editor: "animtree.remove",
       edits: true,

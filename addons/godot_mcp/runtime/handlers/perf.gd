@@ -3,12 +3,13 @@ extends RefCounted
 ## counters, and object counts by class (scene tree and orphan nodes) for leak diffs.
 
 const McpRuntimeCore := preload("res://addons/godot_mcp/runtime/runtime.gd")
+const McpSnippet := preload("res://addons/godot_mcp/runtime/handlers/exec.gd")
 const MAX_FRAMES := 20000
 ## Names of the compact summary, also accepted in `names`.
 const SUMMARY := [
 	"fps",
-	"process_ms",
-	"physics_ms",
+	"process_max_ms",
+	"physics_max_ms",
 	"static_mb",
 	"video_mb",
 	"objects",
@@ -75,21 +76,42 @@ func monitors(p: Dictionary) -> Variant:
 		if typeof(sample) == TYPE_DICTIONARY and sample.has("_error"):
 			return sample
 		samples.append(sample)
-	if count == 1:
-		return samples[0]
-	return _combine(samples, count)
+	var result := samples[0] if count == 1 else _combine(samples, count)
+	var units := {}
+	for key: String in result:
+		if not _monitors.has(key):
+			continue
+		if _seconds(key):
+			units[key] = "s"
+		elif key.begins_with("memory_") or key.ends_with("_mem_used"):
+			units[key] = "bytes"
+	if not units.is_empty():
+		result.units = units
+	return result
+
+
+func _seconds(key: String) -> bool:
+	return (key.begins_with("time_") and key != "time_fps") or key == "audio_output_latency"
 
 
 ## Samples every process frame for `seconds` (or `frames`): frame time, the process part (from the
 ## start of the process step to the draw) and the render part (draw submission, where pipelines
 ## compile), plus the cumulative pipeline compilation count. Performance's own time monitors are
-## per-second maxima, so they cannot attribute a spike to a frame.
+## per-second maxima, so they cannot attribute a spike to a frame. `code`: a snippet compiled
+## first and run once inside the first sampled frame, so a hitch it causes is measured.
 func frames(p: Dictionary) -> Variant:
 	var seconds := float(p.get("seconds", 0.0))
 	var count := int(p.get("frames", 0))
 	if seconds <= 0.0 and count <= 0:
 		count = 120
 	var tree := rt.get_tree()
+	var bindings := {"tree": tree, "scene": tree.current_scene, "root": tree.root}
+	var compiled: Dictionary = {}
+	if p.has("code"):
+		compiled = McpSnippet.compile(str(p.code), McpSnippet.GAME_TYPES)
+		if compiled.has("_error"):
+			return compiled
+	var job := {}
 	var frame_ms: Array[float] = []
 	var process_ms: Array[float] = []
 	var render_ms: Array[float] = []
@@ -104,6 +126,8 @@ func frames(p: Dictionary) -> Variant:
 	var compile_start := _pipeline_total()
 	var start := Time.get_ticks_usec()
 	var last := start
+	if not compiled.is_empty():
+		_run_job(compiled, bindings, job)
 	while frame_ms.size() < MAX_FRAMES:
 		await tree.process_frame
 		var now := Time.get_ticks_usec()
@@ -124,6 +148,10 @@ func frames(p: Dictionary) -> Variant:
 			break
 	RenderingServer.frame_pre_draw.disconnect(on_pre)
 	RenderingServer.frame_post_draw.disconnect(on_post)
+	# A snippet that awaits beyond the sample gets up to 30 s more to finish, for its result.
+	var until := Time.get_ticks_msec() + 30000
+	while not compiled.is_empty() and not job.has("result") and Time.get_ticks_msec() < until:
+		await tree.process_frame
 	var kinds_after := _pipeline_kinds()
 	var kinds := {}
 	for kind in kinds_after:
@@ -137,7 +165,12 @@ func frames(p: Dictionary) -> Variant:
 		"compile_kinds": kinds,
 		"renderer": RenderingServer.get_current_rendering_method(),
 		"display": DisplayServer.get_name(),
-	}
+	}.merged({"exec": job.result} if job.has("result") else {})
+
+
+## Runs a compiled snippet without blocking the caller past the snippet's first await.
+func _run_job(compiled: Dictionary, bindings: Dictionary, job: Dictionary) -> void:
+	job.result = await McpSnippet.run_compiled(compiled, bindings)
 
 
 ## Object totals plus nodes in the tree and orphan nodes (4.6+) counted by script class or class.
@@ -177,10 +210,10 @@ func _mon(name: String) -> float:
 func _summary() -> Dictionary:
 	return {
 		"fps": _mon("time_fps"),
-		"process_ms": snappedf(_mon("time_process") * 1000.0, 0.01),
-		"physics_ms": snappedf(_mon("time_physics_process") * 1000.0, 0.01),
-		"static_mb": snappedf(_mon("memory_static") / 1048576.0, 0.1),
-		"video_mb": snappedf(_mon("render_video_mem_used") / 1048576.0, 0.1),
+		"process_max_ms": roundf(_mon("time_process") * 100000.0) / 100.0,
+		"physics_max_ms": roundf(_mon("time_physics_process") * 100000.0) / 100.0,
+		"static_mb": roundf(_mon("memory_static") * 10.0 / 1048576.0) / 10.0,
+		"video_mb": roundf(_mon("render_video_mem_used") * 10.0 / 1048576.0) / 10.0,
 		"objects": int(_mon("object_count")),
 		"nodes": int(_mon("object_node_count")),
 		"orphan_nodes": int(_mon("object_orphan_node_count")),
@@ -267,14 +300,16 @@ func _combine(samples: Array[Dictionary], count: int) -> Dictionary:
 				lo = minf(lo, v)
 				hi = maxf(hi, v)
 				sum += v
-			out[key] = {"min": lo, "avg": snappedf(sum / count, 0.01), "max": hi}
+			# Raw time monitors use seconds. Rounding to hundredths hides sub-10 ms samples.
+			var scale := 1000000.0 if _seconds(key) else 100.0
+			out[key] = {"min": lo, "avg": roundf(sum * scale / count) / scale, "max": hi}
 		else:
 			out[key] = samples[-1][key]
 	return out
 
 
 func _ms(usec: int) -> float:
-	return snappedf(usec / 1000.0, 0.01)
+	return roundf(usec / 10.0) / 100.0
 
 
 func _pipeline_total() -> int:

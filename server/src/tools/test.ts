@@ -11,7 +11,8 @@ const framework = z
 export default defineTool({
   name: "godot_test",
   toolset: "debug",
-  summary: "Tests (GUT, GdUnit4 or built-in runner): discover, run all/file/test, structured results.",
+  summary:
+    "Discover and run tests by folder, file or name with GUT, GdUnit4 or the built-in runner. repeat finds flaky tests. verbose lists every test.",
   actions: {
     discover: {
       desc: "Test files and test functions of the detected framework.",
@@ -30,12 +31,13 @@ export default defineTool({
       },
     },
     run: {
-      desc: "Run all tests, one file (`path`) or one test (`name`) once, headless; failures carry message and file:line.",
+      desc: "Run all tests, a file or folder (`path`) or one test (`name`) headless. Failures include the message, file:line and printed output. Diffs mark [-expected only-] {+actual only+}. repeat lists flaky tests. verbose shows every test with ms.",
       params: {
-        path: z.string().optional().describe("Test script (res://)"),
+        path: z.string().optional().describe("Test script or folder (res://)"),
         name: z.string().optional().describe("Test function name"),
         framework,
-        timeout: z.number().int().min(5).max(3600).optional().describe("Seconds for the whole run (default 300)"),
+        timeout: z.number().int().min(5).max(3600).optional().describe("Seconds per run (default 300)"),
+        repeat: z.number().int().min(1).max(20).optional().describe("Run the selection N times (1-20)"),
       },
       example: { path: "res://tests/test_player.gd", name: "test_jump" },
       run: async ({ framework: wanted, ...args }, ctx) =>

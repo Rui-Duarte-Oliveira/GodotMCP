@@ -99,7 +99,7 @@ func plugin_enabled(p: Dictionary) -> Variant:
 
 ## Applies project.godot from disk to the in-memory ProjectSettings (after a revert), so the editor
 ## does not save the old values back over the restored file.
-func reload(_p: Dictionary) -> Variant:
+func reload(p: Dictionary) -> Variant:
 	var cfg := ConfigFile.new()
 	if cfg.load("res://project.godot") != OK:
 		return ctx.err("Cannot read project.godot.")
@@ -140,6 +140,8 @@ func reload(_p: Dictionary) -> Variant:
 		)
 		ProjectSettings.set_setting(name, reverted)
 		changed.append(name)
+	if p.get("save_project", false) and ProjectSettings.save() != OK:
+		return ctx.err("Could not save project.godot; check its permissions.")
 	return {"changed": changed}
 
 

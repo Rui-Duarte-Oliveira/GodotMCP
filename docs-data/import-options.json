@@ -1,0 +1,786 @@
+{
+  "4.6": {
+    "texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/normal_map": [
+        "Detect",
+        "Enable",
+        "Disabled"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized"
+      ],
+      "roughness/mode": [
+        "Detect",
+        "Disabled",
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Gray"
+      ],
+      "process/channel_remap/red": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "process/channel_remap/green": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "process/channel_remap/blue": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "process/channel_remap/alpha": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "detect_3d/compress_to": [
+        "Disabled",
+        "VRAM Compressed",
+        "Basis Universal"
+      ]
+    },
+    "wav": {
+      "edit/loop_mode": [
+        "Detect From WAV",
+        "Disabled",
+        "Forward",
+        "Ping-Pong",
+        "Backward"
+      ],
+      "compress/mode": [
+        "PCM (Uncompressed)",
+        "IMA ADPCM",
+        "Quite OK Audio"
+      ]
+    },
+    "scene": {
+      "generate/navmesh": [
+        "Disabled",
+        "Mesh + NavMesh",
+        "NavMesh Only"
+      ],
+      "physics/body_type": [
+        "StaticBody3D",
+        "RigidBody3D",
+        "Area3D"
+      ],
+      "physics/shape_type": [
+        "Decompose Convex (Slow)",
+        "Single Convex (Average)",
+        "Trimesh (Slow)",
+        "Box (Fast)",
+        "Sphere (Fast)",
+        "Cylinder (Average)",
+        "Capsule (Fast)",
+        "Automatic"
+      ],
+      "mesh_instance/visibility_range_fade_mode": [
+        "Disabled",
+        "Self",
+        "Dependencies"
+      ],
+      "mesh_instance/cast_shadow": [
+        "Off",
+        "On",
+        "Double-Sided",
+        "Shadows Only"
+      ],
+      "decomposition/mode": [
+        "Voxel",
+        "Tetrahedron"
+      ],
+      "generate/occluder": [
+        "Disabled",
+        "Mesh + Occluder",
+        "Occluder Only"
+      ],
+      "generate/shadow_meshes": [
+        "Default",
+        "Enable",
+        "Disable"
+      ],
+      "generate/lightmap_uv": [
+        "Default",
+        "Enable",
+        "Disable"
+      ],
+      "generate/lods": [
+        "Default",
+        "Enable",
+        "Disable"
+      ],
+      "settings/loop_mode": [
+        "None",
+        "Linear",
+        "Pingpong"
+      ],
+      "import_tracks/position": [
+        "IfPresent",
+        "IfPresentForAll",
+        "Never"
+      ],
+      "import_tracks/rotation": [
+        "IfPresent",
+        "IfPresentForAll",
+        "Never"
+      ],
+      "import_tracks/scale": [
+        "IfPresent",
+        "IfPresentForAll",
+        "Never"
+      ],
+      "rest_pose/load_pose": [
+        "Default Pose",
+        "Use AnimationPlayer",
+        "Load External Animation"
+      ],
+      "meshes/light_baking": [
+        "Disabled",
+        "Static",
+        "Static Lightmaps",
+        "Dynamic"
+      ],
+      "materials/extract": [
+        "Keep Internal",
+        "Extract Once",
+        "Extract and Overwrite"
+      ],
+      "materials/extract_format": [
+        "Text (*.tres)",
+        "Binary (*.res)",
+        "Material (*.material)"
+      ]
+    },
+    "csv_translation": {
+      "compress": [
+        "Disabled",
+        "Auto"
+      ],
+      "delimiter": [
+        "Comma",
+        "Semicolon",
+        "Tab"
+      ]
+    },
+    "font_data_dynamic": {
+      "antialiasing": [
+        "None",
+        "Grayscale",
+        "LCD Subpixel"
+      ],
+      "hinting": [
+        "None",
+        "Light",
+        "Normal"
+      ],
+      "subpixel_positioning": [
+        "Disabled",
+        "Auto",
+        "One Half of a Pixel",
+        "One Quarter of a Pixel",
+        "Auto (Except Pixel Fonts)"
+      ]
+    },
+    "font_data_image": {
+      "scaling_mode": [
+        "Disabled",
+        "Enabled (Integer)",
+        "Enabled (Fractional)"
+      ]
+    },
+    "2d_array_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    },
+    "3d_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    },
+    "cubemap_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    },
+    "cubemap_array_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    }
+  },
+  "4.7": {
+    "texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/normal_map": [
+        "Detect",
+        "Enable",
+        "Disabled"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized"
+      ],
+      "roughness/mode": [
+        "Detect",
+        "Disabled",
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Gray"
+      ],
+      "process/channel_remap/red": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "process/channel_remap/green": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "process/channel_remap/blue": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "process/channel_remap/alpha": [
+        "Red",
+        "Green",
+        "Blue",
+        "Alpha",
+        "Inverted Red",
+        "Inverted Green",
+        "Inverted Blue",
+        "Inverted Alpha",
+        "Unused",
+        "Zero",
+        "One"
+      ],
+      "detect_3d/compress_to": [
+        "Disabled",
+        "VRAM Compressed",
+        "Basis Universal"
+      ]
+    },
+    "wav": {
+      "edit/loop_mode": [
+        "Detect From WAV",
+        "Disabled",
+        "Forward",
+        "Ping-Pong",
+        "Backward"
+      ],
+      "compress/mode": [
+        "PCM (Uncompressed)",
+        "IMA ADPCM",
+        "Quite OK Audio"
+      ]
+    },
+    "scene": {
+      "generate/navmesh": [
+        "Disabled",
+        "Mesh + NavMesh",
+        "NavMesh Only"
+      ],
+      "physics/body_type": [
+        "StaticBody3D",
+        "RigidBody3D",
+        "Area3D"
+      ],
+      "physics/shape_type": [
+        "Decompose Convex (Slow)",
+        "Single Convex (Average)",
+        "Trimesh (Slow)",
+        "Box (Fast)",
+        "Sphere (Fast)",
+        "Cylinder (Average)",
+        "Capsule (Fast)",
+        "Automatic"
+      ],
+      "mesh_instance/visibility_range_fade_mode": [
+        "Disabled",
+        "Self",
+        "Dependencies"
+      ],
+      "mesh_instance/cast_shadow": [
+        "Off",
+        "On",
+        "Double-Sided",
+        "Shadows Only"
+      ],
+      "decomposition/mode": [
+        "Voxel",
+        "Tetrahedron"
+      ],
+      "generate/occluder": [
+        "Disabled",
+        "Mesh + Occluder",
+        "Occluder Only"
+      ],
+      "generate/shadow_meshes": [
+        "Default",
+        "Enable",
+        "Disable"
+      ],
+      "generate/lightmap_uv": [
+        "Default",
+        "Enable",
+        "Disable"
+      ],
+      "generate/lods": [
+        "Default",
+        "Enable",
+        "Disable"
+      ],
+      "settings/loop_mode": [
+        "None",
+        "Linear",
+        "Pingpong"
+      ],
+      "import_tracks/position": [
+        "IfPresent",
+        "IfPresentForAll",
+        "Never"
+      ],
+      "import_tracks/rotation": [
+        "IfPresent",
+        "IfPresentForAll",
+        "Never"
+      ],
+      "import_tracks/scale": [
+        "IfPresent",
+        "IfPresentForAll",
+        "Never"
+      ],
+      "rest_pose/load_pose": [
+        "Default Pose",
+        "Use AnimationPlayer",
+        "Load External Animation"
+      ],
+      "meshes/light_baking": [
+        "Disabled",
+        "Static",
+        "Static Lightmaps",
+        "Dynamic"
+      ],
+      "materials/extract": [
+        "Keep Internal",
+        "Extract Once",
+        "Extract and Overwrite"
+      ],
+      "materials/extract_format": [
+        "Text (*.tres)",
+        "Binary (*.res)",
+        "Material (*.material)"
+      ]
+    },
+    "csv_translation": {
+      "compress": [
+        "Disabled",
+        "Auto"
+      ],
+      "delimiter": [
+        "Comma",
+        "Semicolon",
+        "Tab"
+      ]
+    },
+    "font_data_dynamic": {
+      "antialiasing": [
+        "None",
+        "Grayscale",
+        "LCD Subpixel"
+      ],
+      "hinting": [
+        "None",
+        "Light",
+        "Normal",
+        "Light (Except Pixel Fonts)",
+        "Normal (Except Pixel Fonts)"
+      ],
+      "subpixel_positioning": [
+        "Disabled",
+        "Auto",
+        "One Half of a Pixel",
+        "One Quarter of a Pixel",
+        "Auto (Except Pixel Fonts)"
+      ]
+    },
+    "font_data_image": {
+      "scaling_mode": [
+        "Disabled",
+        "Enabled (Integer)",
+        "Enabled (Fractional)"
+      ]
+    },
+    "2d_array_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    },
+    "3d_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    },
+    "cubemap_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    },
+    "cubemap_array_texture": {
+      "compress/mode": [
+        "Lossless",
+        "Lossy",
+        "VRAM Compressed",
+        "VRAM Uncompressed",
+        "Basis Universal"
+      ],
+      "compress/uastc_level": [
+        "Fastest",
+        "Faster",
+        "Medium",
+        "Slower",
+        "Slowest"
+      ],
+      "compress/hdr_compression": [
+        "Disabled",
+        "Opaque Only",
+        "Always"
+      ],
+      "compress/channel_pack": [
+        "sRGB Friendly",
+        "Optimized",
+        "Normal Map (RG Channels)"
+      ],
+      "slices/arrangement": [
+        "1x6",
+        "2x3",
+        "3x2",
+        "6x1"
+      ],
+      "slices/layout": [
+        "Horizontal",
+        "Vertical"
+      ]
+    }
+  }
+}

@@ -3,6 +3,7 @@ extends RefCounted
 ## Editor screenshots, Output panel and logged errors.
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
+const McpDialogs := preload("res://addons/godot_mcp/core/dialogs.gd")
 const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
 const Snippet := preload("res://addons/godot_mcp/runtime/handlers/exec.gd")
 const OUT_DIR := "res://.godot/mcp/out"
@@ -57,12 +58,16 @@ func screenshot(p: Dictionary) -> Variant:
 	var error := image.save_png(file)
 	if error != OK:
 		return ctx.err("Could not write %s (%s)." % [file, error_string(error)])
-	return {
+	var out := {
 		"path": ProjectSettings.globalize_path(file),
 		"width": image.get_width(),
 		"height": image.get_height(),
 		"source": "%dx%d" % [size.x, size.y],
 	}
+	var dialogs := McpDialogs.visible().size()
+	if dialogs:
+		out.note = "%d open dialog(s) may be in separate windows; use godot_editor dialog." % dialogs
+	return out
 
 
 ## Lines of the Output panel after `since` (a line cursor from an earlier call).
@@ -89,6 +94,7 @@ func errors(p: Dictionary) -> Variant:
 		)
 		return ctx.err(message)
 	var out: Array = []
+	var times: Array = []
 	for entry: Dictionary in log.call("since", int(p.get("since", 0))):
 		if entry.kind in ["out", "stderr"]:
 			continue
@@ -96,7 +102,11 @@ func errors(p: Dictionary) -> Variant:
 		if not str(entry.file).is_empty():
 			line += " (%s:%d)" % [entry.file, entry.line]
 		out.append(line)
-	return _page(out, log.call("cursor"), int(p.get("limit", 50)))
+		times.append(entry.t)
+	var page := _page(out, log.call("cursor"), int(p.get("limit", 50)))
+	# Times in ms, for the server to work out how often a repeated error was logged.
+	page.times = times.slice(times.size() - (page.lines as Array).size())
+	return page
 
 
 ## Newest `limit` items with the cursor for the next call.

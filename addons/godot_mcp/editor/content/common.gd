@@ -4,9 +4,7 @@ extends RefCounted
 ## Static functions; the modules pass their `ctx`.
 
 const Value := preload("res://addons/godot_mcp/core/value.gd")
-const SKIP_PROPS := [
-	"resource_local_to_scene", "resource_path", "resource_scene_unique_id", "script",
-]
+const SKIP_PROPS := ["resource_path", "resource_scene_unique_id", "script"]
 const SCREEN_CLASSES := {
 	"CanvasItemEditor": "2D",
 	"Node3DEditor": "3D",
@@ -115,20 +113,50 @@ static func new_resource(ctx: Object, type: String) -> Variant:
 static func value_for(ctx: Object, obj: Object, prop: String, raw: Variant) -> Dictionary:
 	var info: Dictionary = Value.property_info(obj, prop)
 	if info.get("type", TYPE_OBJECT) == TYPE_OBJECT:
-		var spec: Variant = raw
-		if typeof(raw) == TYPE_STRING:
-			var regex := RegEx.create_from_string(
-				"^\\s*([A-Za-z_][A-Za-z0-9_]*)\\.new\\(\\s*\\)\\s*$"
-			)
-			var m := regex.search(raw)
-			if m != null:
-				spec = {"type": m.get_string(1)}
-		if typeof(spec) == TYPE_DICTIONARY and spec.has("type"):
+		var spec: Variant = _spec(raw)
+		if spec != null:
 			var made: Variant = build(ctx, spec)
 			if ctx.is_err(made):
 				return made
 			return {"value": made}
+	var current: Variant = obj.get(prop)
+	if (
+		typeof(raw) == TYPE_ARRAY
+		and typeof(current) == TYPE_ARRAY
+		and current.get_typed_builtin() == TYPE_OBJECT
+		and raw.any(func(item: Variant) -> bool: return _spec(item) != null)
+	):
+		return _resource_items(ctx, raw, current)
 	return ctx.parse_for(obj, prop, raw)
+
+
+## {"type": X, …} for "X.new()" or a dictionary with "type"; null for any other value.
+static func _spec(raw: Variant) -> Variant:
+	if typeof(raw) == TYPE_DICTIONARY and raw.has("type"):
+		return raw
+	if typeof(raw) == TYPE_STRING:
+		var regex := RegEx.create_from_string("^\\s*([A-Za-z_][A-Za-z0-9_]*)\\.new\\(\\s*\\)\\s*$")
+		var m := regex.search(raw)
+		if m != null:
+			return {"type": m.get_string(1)}
+	return null
+
+
+## Items of a typed resource array: "X.new()" and {"type": X, …} build new resources, other items
+## parse as usual. Returns {"value": typed array} or an error.
+static func _resource_items(ctx: Object, raw: Array, like: Array) -> Dictionary:
+	var items: Array = []
+	for i in raw.size():
+		var spec: Variant = _spec(raw[i])
+		var parsed: Dictionary = (
+			{"value": build(ctx, spec)} if spec != null else Value.from_json(raw[i])
+		)
+		if parsed.has("_error"):
+			return parsed
+		if ctx.is_err(parsed.value):
+			return ctx.err("Element %d: %s" % [i, parsed.value._error])
+		items.append(parsed.value)
+	return Value.typed_array(items, like)
 
 
 ## Resource from {"type": "…", prop: value, …}.
@@ -236,8 +264,11 @@ static func is_default(obj: Object, script: Script, name: String, value: Variant
 	return def == value
 
 
-## Saves `res` to `path` and tells the editor filesystem. Returns null or an error.
-static func save(ctx: Object, res: Resource, path: String) -> Variant:
+## Saves `res` to `path` and tells the editor filesystem. `uid`, when valid, is the uid the file
+## must keep: a save outside the editor drops it. Returns null or an error.
+static func save(
+	ctx: Object, res: Resource, path: String, uid: int = ResourceUID.INVALID_ID
+) -> Variant:
 	path = ctx.normalize_path(path)
 	if not path.get_extension() in ["tres", "res"]:
 		return ctx.err("Save resources as .tres or .res, not %s." % path.get_file())
@@ -245,12 +276,30 @@ static func save(ctx: Object, res: Resource, path: String) -> Variant:
 	var err := ResourceSaver.save(res, path)
 	if err != OK:
 		return ctx.err("Could not save %s (%s)." % [path, error_string(err)])
+	if uid != ResourceUID.INVALID_ID and file_uid(path) != uid:
+		if not ResourceSaver.has_method("set_uid"):
+			return ctx.err("%s lost its uid when rewritten; keeping it needs Godot 4.6+." % path)
+		err = ResourceSaver.call("set_uid", path, uid)
+		if err != OK:
+			return ctx.err("Could not keep the uid of %s (%s)." % [path, error_string(err)])
 	if res.resource_path != path:
 		res.take_over_path(path)
 	# Without an editor (core/headless.gd) there is no filesystem dock to tell.
 	if Engine.is_editor_hint():
 		EditorInterface.get_resource_filesystem().update_file(path)
 	return null
+
+
+## The uid a resource file declares, read from its header: outside the editor ResourceLoader
+## knows only uids an import scan registered.
+static func file_uid(path: String) -> int:
+	var f: FileAccess = (
+		FileAccess.open(path, FileAccess.READ) if path.get_extension() in ["tres", "tscn"] else null
+	)
+	if f == null:
+		return ResourceLoader.get_resource_uid(path)
+	var m := RegEx.create_from_string('\\buid="(uid://[^"]+)"').search(f.get_line())
+	return ResourceUID.text_to_id(m.get_string(1)) if m != null else ResourceUID.INVALID_ID
 
 
 ## Index of `raw` in `names` (accepts the number too). Returns -1 when unknown.

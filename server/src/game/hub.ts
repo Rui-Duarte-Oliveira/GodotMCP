@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { WebSocketServer, type WebSocket } from "ws";
 import { ToolError } from "../errors.ts";
+import { parseGodotJson } from "../godot-text.ts";
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
@@ -16,7 +18,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 /** A packet as a JSON object, or undefined for anything else (invalid JSON, null, arrays, numbers). */
 function parseMessage(text: string): Record<string, unknown> | undefined {
   try {
-    const value: unknown = JSON.parse(text);
+    const value = parseGodotJson(text);
     return isObject(value) ? value : undefined;
   } catch {
     return undefined;
@@ -32,7 +34,7 @@ export class RuntimeHub {
   readonly token = randomBytes(24).toString("hex");
   private wss: WebSocketServer | undefined;
   private peers = new Map<string, Peer>();
-  private waiters = new Map<string, Array<() => void>>();
+  private waiters = new Map<string, Set<() => void>>();
   private nextId = 1;
   /** Events pushed by a game: `{event, data}`. */
   onEvent: (runId: string, event: string, data: Record<string, unknown>) => void = () => {};
@@ -42,11 +44,11 @@ export class RuntimeHub {
 
   async url(): Promise<string> {
     if (!this.wss) {
-      const wss = new WebSocketServer({ host: "127.0.0.1", port: 0, maxPayload: 256 * 1024 * 1024 });
-      await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
-      wss.on("connection", (ws) => this.accept(ws));
-      this.wss = wss;
+      this.wss = new WebSocketServer({ host: "127.0.0.1", port: 0, maxPayload: 256 * 1024 * 1024 });
+      this.wss.on("connection", (ws) => this.accept(ws));
     }
+    // Concurrent first launches must all receive the same listening port.
+    if (!this.wss.address()) await once(this.wss, "listening");
     const address = this.wss.address();
     const port = typeof address === "object" && address ? address.port : 0;
     return `ws://127.0.0.1:${port}`;
@@ -109,25 +111,27 @@ export class RuntimeHub {
     return this.peers.has(runId);
   }
 
-  /** Resolves once the game for `runId` has said hello. */
-  waitFor(runId: string, timeoutMs: number): Promise<void> {
+  /** Stop waiting when the game says hello or exits without a runtime connection. */
+  waitFor(runId: string, timeoutMs: number, closed?: Promise<void>): Promise<void> {
     if (this.peers.has(runId)) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () =>
-          reject(
-            new ToolError(
-              `The game did not connect within ${Math.round(timeoutMs / 1000)} s; check godot_logs for startup errors.`,
-            ),
-          ),
-        timeoutMs,
-      );
-      const list = this.waiters.get(runId) ?? [];
-      list.push(() => {
+      const list = this.waiters.get(runId) ?? new Set<() => void>();
+      const finish = (error?: ToolError) => {
         clearTimeout(timer);
-        resolve();
-      });
+        if (list.delete(finish) && !list.size) this.waiters.delete(runId);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(() => {
+        finish(
+          new ToolError(
+            `The game did not connect within ${Math.round(timeoutMs / 1000)} s; check godot_logs for startup errors.`,
+          ),
+        );
+      }, timeoutMs);
+      list.add(finish);
       this.waiters.set(runId, list);
+      closed?.then(() => finish());
     });
   }
 

@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
+import { checkScripts, report } from "../lsp/validate.ts";
 import { codeMask, outline, scriptTemplate, stubBody, type Template } from "./gdscript.ts";
+import { patchMany, patchText } from "./patch.ts";
 import { folderOf, groupRefs, joinRes, ProjectIndex, usesObject } from "./refs.ts";
 import { walk } from "./scan.ts";
 
@@ -11,11 +13,11 @@ function scriptPath(ctx: Ctx, path: string): string {
   return res;
 }
 
-/** Current text without refreshing the remembered hash, so external edits still block the write. */
-function current(ctx: Ctx, res: string): string {
+/** An outline leaves the last read intact. Edits must check it before matching text. */
+function current(ctx: Ctx, res: string, forEdit = false): string {
   const abs = ctx.project.abs(res);
   if (!existsSync(abs)) fail(`${res} does not exist; create it with godot_script {action: "create"}.`);
-  return readFileSync(abs, "utf8");
+  return forEdit ? ctx.files.readForEdit(res) : readFileSync(abs, "utf8");
 }
 
 export function read(ctx: Ctx, path: string, start?: number, end?: number): Record<string, unknown> {
@@ -106,45 +108,36 @@ export async function patch(
   a: { path: string; search?: string; replace?: string; start?: number; end?: number; text?: string },
 ): Promise<Record<string, unknown>> {
   const res = scriptPath(ctx, a.path);
-  const before = current(ctx, res);
-  let after: string;
-  let where: string;
-  if (a.search !== undefined) {
-    if (a.replace === undefined) fail("Pass replace together with search.");
-    if (!a.search) fail("search must not be empty.");
-    const hits: number[] = [];
-    for (let i = before.indexOf(a.search); i >= 0; i = before.indexOf(a.search, i + 1)) hits.push(i);
-    const lineOf = (i: number) => before.slice(0, i).split("\n").length;
-    if (!hits.length)
-      fail(
-        `search text not found in ${res}; read the file again (godot_script read) and copy the exact text, tabs included.`,
-      );
-    if (hits.length > 1)
-      fail(
-        `search text matches ${hits.length} times in ${res} (lines ${[...new Set(hits.map(lineOf))].join(", ")}); include more surrounding lines to make it unique.`,
-      );
-    after = before.slice(0, hits[0]) + a.replace + before.slice(hits[0]! + a.search.length);
-    const first = lineOf(hits[0]!);
-    where = `lines ${first}-${first + a.replace.split("\n").length - 1}`;
-  } else if (a.start !== undefined) {
-    if (a.text === undefined) fail("Pass text together with start/end (empty text deletes the lines).");
-    const lines = before.split("\n");
-    const trailing = lines.at(-1) === "";
-    if (trailing) lines.pop();
-    const end = a.end ?? a.start;
-    if (a.start < 1 || a.start > lines.length + 1 || end < a.start - 1 || end > lines.length) {
-      fail(`Line range ${a.start}-${end} is outside ${res} (1-${lines.length}); end = start - 1 inserts before start.`);
-    }
-    const replacement = a.text === "" ? [] : a.text.replace(/\n$/, "").split("\n");
-    lines.splice(a.start - 1, end - a.start + 1, ...replacement);
-    after = lines.join("\n") + (trailing ? "\n" : "");
-    where = replacement.length ? `lines ${a.start}-${a.start + replacement.length - 1}` : `deleted ${a.start}-${end}`;
-  } else {
-    fail("Pass search and replace, or start (and end) with text.");
-  }
-  if (after === before) fail("The patch changes nothing; check search/replace.");
+  const { after, where } = patchText(current(ctx, res, true), res, a);
   await ctx.files.write(res, after);
-  return { path: res, changed: where, lines: after.split("\n").length - (after.endsWith("\n") ? 1 : 0) };
+  return {
+    path: res,
+    changed: where,
+    ...(await checkPatched(ctx, [res])),
+    lines: after.split("\n").length - (after.endsWith("\n") ? 1 : 0),
+  };
+}
+
+/**
+ * Several search/replace edits across scripts as one write (all or nothing, backed up), then a
+ * type check of the patched .gd files.
+ */
+export async function patchFiles(
+  ctx: Ctx,
+  edits: Array<{ path: string; search: string; replace: string }>,
+): Promise<Record<string, unknown>> {
+  const normalized = edits.map((e) => ({ ...e, path: scriptPath(ctx, e.path) }));
+  const { texts, patched } = patchMany(normalized, (res) => current(ctx, res, true));
+  await ctx.files.writeMany([...texts].map(([path, content]) => ({ path, content })));
+  return { patched, ...(await checkPatched(ctx, [...texts.keys()])) };
+}
+
+async function checkPatched(ctx: Ctx, paths: string[]) {
+  const scripts = paths.filter((p) => p.endsWith(".gd")).map((p) => ctx.project.abs(p));
+  if (!scripts.length) return {};
+  const { problems } = await checkScripts(ctx, scripts);
+  const { checked: _checked, ...checks } = report(ctx, scripts, problems);
+  return checks;
 }
 
 /** Where one function sits: its doc comments and annotations, signature and body (0-based lines). */
@@ -277,7 +270,7 @@ export async function editFunctions(
 ): Promise<Record<string, unknown>> {
   const res = scriptPath(ctx, a.path);
   if (!res.endsWith(".gd")) fail(`${res} is not a GDScript file.`);
-  const before = current(ctx, res);
+  const before = current(ctx, res, true);
   const spans: FunctionSpan[] = [];
   const missing: string[] = [];
   for (const name of new Set(a.functions)) {

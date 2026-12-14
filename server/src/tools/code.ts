@@ -43,12 +43,12 @@ export default defineTool({
       run: async (a: Spot, ctx) => definition(ctx, a),
     },
     references: {
-      desc: "Every use of the name at a position, across the project.",
+      desc: "Find uses of the identifier across project scripts, excluding strings and comments.",
       params: { ...spot, limit: z.number().min(1).optional() },
       run: async (a: Spot & { limit?: number }, ctx) => references(ctx, a, a.limit),
     },
     rename: {
-      desc: "Rename the name at a position everywhere; returns the edits, apply:true writes them.",
+      desc: "Preview a rename in code, excluding strings and comments. Use apply:true to write the edits.",
       params: { ...spot, name: z.string().describe("new identifier"), apply: z.boolean().optional() },
       example: { path: "res://math_util.gd", line: 6, symbol: "add", name: "plus", apply: true },
       edits: true,

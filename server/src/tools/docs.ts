@@ -26,7 +26,7 @@ export default defineTool({
     "Offline Godot docs for the project's engine version: class reference, manual search, API diff, availability.",
   actions: {
     search: {
-      desc: 'Search classes and members by name (then descriptions). "Timer.st" searches one class.',
+      desc: 'Search classes and members by name (then descriptions). "Timer.st" searches one class. When a multiword query misses, manual lists related guide sections.',
       params: {
         text: z.string().describe("Name or words"),
         limit: z.number().int().min(1).max(50).optional(),
@@ -35,7 +35,12 @@ export default defineTool({
       example: { text: "wait_time" },
       run: async ({ text, limit, version: v }, ctx) => {
         const api = v ? await apiForVersion(v, ctx.godotBin()) : await apiFor(ctx.godotBin());
-        return { version: api.version, hits: searchApi(api, text, limit ?? 15) };
+        const hits = searchApi(api, text, limit ?? 15);
+        if (!hits.length && /\S\s+\S/.test(text)) {
+          const manual = searchManual(pickManual(api.version), text, Math.min(limit ?? 3, 3));
+          if (manual.length) return { version: api.version, hits, manual };
+        }
+        return { version: api.version, hits };
       },
     },
     class: {

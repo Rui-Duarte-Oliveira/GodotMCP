@@ -1,13 +1,16 @@
 import { randomBytes } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
@@ -37,8 +40,14 @@ export interface BackupEntry {
   dir?: boolean;
   /** Hash of what the session left at the path ("missing" once deleted): revert keeps later changes. */
   left?: string;
-  /** A scene saved through the editor along with edits this session may not have made. */
+  /** A scene or script saved through the editor with edits this session may not have made. */
   others?: boolean;
+}
+
+export interface EditorSaveOptions<T> {
+  verifiedByCaller?: boolean;
+  reported?: (result: T) => string[];
+  scriptTabs?: string[];
 }
 
 export interface FileWrite {
@@ -56,15 +65,19 @@ export interface FileWrite {
  * are never clobbered, and backs up originals once per session so they can be reverted.
  */
 export class SafeFiles {
-  private hashes = new Map<string, string>();
+  private hashes = new Map<string, string | null>();
+  /** Temporary files by absolute path, with the number of launches still using each. */
+  private temporary = new Map<string, number>();
   /** Hook run before every write or delete; throws to block (used for open dirty scenes). */
   beforeWrite: (resPath: string) => Promise<void> = async () => {};
   /** Hook run after files changed so the editor picks them up. */
-  afterWrite: (resPaths: string[]) => Promise<void> = async () => {};
+  afterWrite: (resPaths: string[], reverting?: boolean) => Promise<void> = async () => {};
   /** Hook run before files are deleted: lets a running editor scan finish writing .uid files. */
   settle: () => Promise<void> = async () => {};
-  /** Hook listing the open scenes with unsaved changes, which revert must not replace. */
+  /** Revert must not replace unsaved work in the editor. */
   unsavedScenes: () => Promise<string[]> = async () => [];
+  unsavedResources: () => Promise<string[]> = async () => [];
+  unsavedScripts: () => Promise<string[]> = async () => [];
   /** Hook told about files whose current state the server knows (saved by the editor for it). */
   seen: (absPaths: string[]) => void = () => {};
   private project: Project;
@@ -80,6 +93,12 @@ export class SafeFiles {
     return this.readBytes(path).toString("utf8");
   }
 
+  /** An internal read to prepare an edit must not acknowledge an outside change for the agent. */
+  readForEdit(path: string): string {
+    this.checkUnchanged(path, this.project.abs(path));
+    return this.read(path);
+  }
+
   readBytes(path: string): Buffer {
     const abs = this.project.abs(path);
     if (!existsSync(abs)) fail(`File ${path} does not exist.`);
@@ -88,39 +107,176 @@ export class SafeFiles {
     return bytes;
   }
 
+  /** A stale read keeps the last verified hash. If it was the first read, block writes until verified. */
+  readInEditor(path: string, digest: string | null): void {
+    const abs = this.project.abs(path);
+    if (digest !== null || !this.hashes.has(abs)) this.hashes.set(abs, digest);
+  }
+
   /** Marks the current on-disk state as seen, e.g. after the editor wrote the file for us. */
   remember(path: string): void {
     const abs = this.project.abs(path);
     const current = fileHash(abs);
     if (current) this.hashes.set(abs, current);
     else this.hashes.delete(abs);
-    this.seen([abs]);
+    if (!path.startsWith("user://")) this.seen([abs]);
+  }
+
+  /** Refuse unwritable targets before an edit changes the live resource or clears a dirty flag. */
+  checkEditorWrite(paths: string[], checkChanged = false): void {
+    const checked = new Set<string>();
+    for (const path of paths) {
+      const abs = this.project.abs(path);
+      if (checkChanged) this.checkUnchanged(path, abs, true);
+      const dir = dirname(abs);
+      // Save As and resource creation make missing folders after validating their input.
+      if (!existsSync(dir)) continue;
+      try {
+        if (existsSync(abs)) closeSync(openSync(abs, "r+"));
+        // Godot saves through a temporary sibling. A writable file alone is insufficient,
+        // and access(W_OK) does not check Windows directory ACLs.
+        if (!checked.has(dir)) {
+          const tmp = join(dir, ".mcp-" + randomBytes(8).toString("hex") + ".tmp");
+          closeSync(openSync(tmp, "wx"));
+          rmSync(tmp);
+          checked.add(dir);
+        }
+      } catch {
+        fail(`Before saving ${path}, check write permissions on the file and its folder.`);
+      }
+    }
+  }
+
+  /** Godot can report success when the final rename failed, even for a byte-identical save. */
+  prepareEditorSave(paths: string[], required = paths): (path: string) => boolean {
+    this.checkEditorWrite(required);
+    const stamp = (path: string) => {
+      const file = statSync(this.project.abs(path), { bigint: true, throwIfNoEntry: false });
+      return file && file.size > 0n ? `${file.ino}:${file.mtimeNs}` : undefined;
+    };
+    const before = new Map(paths.map((path) => [path, stamp(path)]));
+    return (path) => {
+      const after = stamp(path);
+      return before.has(path) && !!after && after !== before.get(path);
+    };
+  }
+
+  /**
+   * Puts a launch-only file in the project until the returned function is called. Launches share a
+   * file with the same content, also one a killed server left behind; the last one deletes it. The
+   * project's own file is never replaced.
+   */
+  async addTemporary(path: string, content: string): Promise<() => void> {
+    const abs = this.project.abs(path);
+    await unlocked(path, () => {
+      try {
+        writeFileSync(abs, content, { flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (readFileSync(abs, "utf8") !== content)
+          fail(`${path} already exists; use headless or a normal window instead of background.`);
+      }
+      this.temporary.set(abs, (this.temporary.get(abs) ?? 0) + 1);
+    });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.temporary.set(abs, this.temporary.get(abs)! - 1);
+      // Nothing waits for this: the game runs by now, and a file left behind serves the next launch.
+      unlocked(path, () => {
+        if (!this.temporary.get(abs) && existsSync(abs) && readFileSync(abs, "utf8") === content) rmSync(abs);
+      }).catch((error: Error) =>
+        process.stderr.write(`[godot-mcp] ${path} stays until the next background run: ${error.message}\n`),
+      );
+    };
   }
 
   async write(path: string, content: string | Buffer): Promise<void> {
     await this.writeMany([{ path, content }]);
   }
 
-  /** Writes several files after checking all of them, so a refused write changes nothing. */
+  /**
+   * Writes several files after checking all of them, so a refused write changes nothing. A failure
+   * part way (a lock, a folder that cannot be made) puts back the files already written.
+   */
   async writeMany(files: FileWrite[]): Promise<void> {
     this.session.touch();
     const prepared = files.map((f) => ({ ...f, abs: this.project.abs(f.path) }));
     for (const f of prepared) {
+      if (existsSync(f.abs) && statSync(f.abs).isDirectory()) fail(`${f.path} is a folder; choose a file to write.`);
       this.checkWrite(f);
       await this.beforeWrite(this.label(f.abs, f.path));
     }
-    for (const f of prepared) {
-      this.backup(f.path, f.abs);
-      await this.replace(f);
-      this.session.written.add(this.label(f.abs, f.path));
+    const manifestPath = join(this.backupDir(), "manifest.json");
+    const manifest = existsSync(manifestPath) ? readFileSync(manifestPath) : null;
+    const done: Written[] = [];
+    try {
+      this.backup(prepared);
+      for (const f of prepared) {
+        const label = this.label(f.abs, f.path);
+        const prior = {
+          before: existsSync(f.abs) ? readFileSync(f.abs) : null,
+          known: this.hashes.get(f.abs),
+          listed: this.session.written.has(label),
+        };
+        const made = await this.replace(f);
+        done.push({ ...f, ...prior, label, made, wrote: this.hashes.get(f.abs)! });
+        this.session.written.add(label);
+      }
+    } catch (error) {
+      await this.rollBack(done, manifestPath, manifest, error as Error);
     }
     this.noteLeft(prepared);
     await this.afterWrite(prepared.map((f) => this.label(f.abs, f.path)));
   }
 
-  /** Writes one checked file through a fresh temporary name and remembers what it holds now. */
-  private async replace(f: FileWrite & { abs: string }): Promise<void> {
-    mkdirSync(dirname(f.abs), { recursive: true });
+  /**
+   * Undoes the files a failed writeMany wrote, newest first: each that still holds what the call
+   * wrote gets its old bytes back (or is deleted if the call created it). One changed since (a
+   * developer's edit) is left as it is and named. Then fails with the original error.
+   */
+  private async rollBack(done: Written[], manifestPath: string, manifest: Buffer | null, error: Error): Promise<never> {
+    const kept: string[] = [];
+    for (const w of done.reverse()) {
+      try {
+        if (fileHash(w.abs) !== w.wrote) {
+          kept.push(w.label);
+          continue;
+        }
+        if (w.before === null) {
+          await unlocked(w.path, () => rmSync(w.abs));
+          if (w.made) removeEmptyDirs(w.made);
+        } else {
+          const tmp = `${w.abs}.${randomBytes(4).toString("hex")}.mcp-tmp`;
+          writeFileSync(tmp, w.before, { flag: "wx" });
+          await unlocked(w.path, () => renameSync(tmp, w.abs)).catch((e: unknown) => {
+            rmSync(tmp, { force: true });
+            throw e;
+          });
+        }
+      } catch {
+        kept.push(w.label);
+        continue;
+      }
+      if (w.known === undefined) this.hashes.delete(w.abs);
+      else this.hashes.set(w.abs, w.known);
+      if (!w.listed) this.session.written.delete(w.label);
+      if (!w.label.startsWith("user://")) this.seen([w.abs]);
+    }
+    // The backups this call added would make revert report files it never changed.
+    if (!kept.length) {
+      if (manifest) writeFileSync(manifestPath, manifest);
+      else rmSync(manifestPath, { force: true });
+    }
+    const message = error.message.replace(/\.?$/, ".");
+    if (!kept.length) fail(`${message} Nothing was changed.`);
+    fail(`${message} Could not roll back ${listed(kept)}; check for edits or locked files.`);
+  }
+
+  /** Writes one checked file through a fresh temporary name and remembers what it holds now. Returns the first folder it made. */
+  private async replace(f: FileWrite & { abs: string }): Promise<string | undefined> {
+    const made = mkdirSync(dirname(f.abs), { recursive: true });
     // A fresh name created exclusively: an existing file or symlink there is never written through.
     const tmp = `${f.abs}.${randomBytes(4).toString("hex")}.mcp-tmp`;
     writeFileSync(tmp, f.content, { flag: "wx" });
@@ -133,9 +289,11 @@ export class SafeFiles {
       );
     } catch (error) {
       rmSync(tmp, { force: true });
+      if (made) removeEmptyDirs(made);
       throw error;
     }
     this.hashes.set(f.abs, hash(readFileSync(f.abs)));
+    return made;
   }
 
   /**
@@ -149,35 +307,72 @@ export class SafeFiles {
   }
 
   /**
-   * Wraps a write the editor makes itself (ResourceSaver, scene save, ProjectSettings.save) with
-   * the same session backup as `write`, then remembers the new bytes. `checkChanged: false` for
-   * files the editor itself rewrites at any time (project.godot), where a change check would
-   * refuse for no reason.
+   * Back up possible writes before calling Godot. A save can report a subset of those paths.
+   * Skip the hash check when Godot owns it (open scenes) or rewrites the file itself (project.godot).
    */
-  async viaEditor<T>(paths: string[], save: () => Promise<T>, checkChanged = true): Promise<T> {
+  async viaEditor<T>(
+    paths: string[],
+    save: () => Promise<T>,
+    checkChanged: boolean | ((path: string) => boolean) = true,
+    options: EditorSaveOptions<T> = {},
+  ): Promise<T> {
     this.session.touch();
-    const prepared = paths.map((path) => ({ path, abs: this.project.abs(path) }));
-    if (checkChanged) for (const f of prepared) this.checkUnchanged(f.path, f.abs);
-    for (const f of prepared) this.backup(f.path, f.abs);
-    const result = await save();
+    const prepared = [...new Set(paths)].map((path) => ({ path, abs: this.project.abs(path) }));
     for (const f of prepared) {
-      this.remember(f.path);
-      if (existsSync(f.abs)) this.session.written.add(this.label(f.abs, f.path));
+      if (existsSync(f.abs) && statSync(f.abs).isDirectory()) fail(`${f.path} is a folder; choose a file to save.`);
+      if (typeof checkChanged === "function" ? checkChanged(f.path) : checkChanged)
+        this.checkUnchanged(f.path, f.abs, true);
     }
-    this.noteLeft(prepared);
-    return result;
+    // Scene saves check their dirty tabs separately. Reimport can leave a sidecar untouched.
+    const expected = options.verifiedByCaller ? [] : paths.filter((path) => !/\.(tscn|scn|import)$/i.test(path));
+    const wrote = this.prepareEditorSave(expected);
+    const added = this.backup(prepared);
+    const backups = prepared.map((f, i) => ({ ...f, hash: fileHash(f.abs), added: added[i]! }));
+    let reached = new Set<string>();
+    try {
+      const result = await save();
+      const missed = expected.filter((path) => !wrote(path));
+      if (missed.length) fail(`Godot did not write ${listed(missed)}; check the Output panel and retry.`);
+      reached = new Set(options.reported?.(result) ?? paths);
+      return result;
+    } finally {
+      // ResourceSaver can finish some files before another fails. Keep those writes revertible
+      // without claiming the paths it never reached.
+      const written = [];
+      const unused = new Set<string>();
+      for (const f of backups) {
+        // Godot can rewrite even clean tabs. Revert must not claim identical files.
+        if ((!reached.has(f.path) || /\.(tscn|scn|gd)$/.test(f.path)) && fileHash(f.abs) === f.hash) {
+          if (reached.has(f.path)) this.remember(f.path);
+          for (const path of f.added) unused.add(path);
+          continue;
+        }
+        this.remember(f.path);
+        if (existsSync(f.abs)) this.session.written.add(this.label(f.abs, f.path));
+        written.push(f);
+      }
+      this.noteLeft(written, unused);
+      // The editor flushes developer typing on scene saves, Play and shutdown, even if
+      // another file fails later in the same operation.
+      const scripts = written.filter((f) => options.scriptTabs?.includes(f.path)).map((f) => f.path);
+      if (scripts.length) this.savedWithOthers(scripts);
+      // copyFileSync preserves read-only flags. An unlisted copy would block the next backup.
+      for (const path of unused) rmSync(join(this.backupDir(), "files", backupName(path)), { force: true });
+    }
   }
 
   /**
-   * Records a file the editor wrote by itself during a save (a loaded resource it saved too): backs
-   * up `before`, its bytes before the save (null: it did not exist), then remembers the new bytes.
+   * Records an additional resource the editor saved, or a batch of newly created files.
+   * `before` holds the resource's old bytes (null for new files).
    */
-  editorWrote(path: string, before: Buffer | null): void {
-    const abs = this.project.abs(path);
-    this.backup(path, abs, before);
-    this.remember(path);
-    this.session.written.add(this.label(abs, path));
-    this.noteLeft([{ path, abs }]);
+  editorWrote(paths: string[], before: Buffer | null): void {
+    const files = paths.map((path) => ({ path, abs: this.project.abs(path) }));
+    this.backup(files, before);
+    for (const { path, abs } of files) {
+      this.remember(path);
+      this.session.written.add(this.label(abs, path));
+    }
+    this.noteLeft(files);
   }
 
   /** Deletes a file or a folder; every file in a folder gets the same checks as a single file. */
@@ -195,7 +390,7 @@ export class SafeFiles {
     check();
     for (const f of files) await this.beforeWrite(this.label(f.abs, f.path));
     await this.settle();
-    for (const t of targets) this.backup(t.path, t.abs);
+    this.backup(targets);
     this.keepDeleted(targets);
     const done: string[] = [];
     try {
@@ -256,7 +451,7 @@ export class SafeFiles {
         missing.unshift(p);
       for (const path of missing) {
         const abs = this.project.abs(path);
-        this.backup(path, abs);
+        this.backup([{ path, abs }]);
         mkdirSync(abs);
         this.session.written.add(path);
         made.push({ path, abs });
@@ -352,11 +547,7 @@ export class SafeFiles {
       this.checkWrite(w, path, abs);
       await this.beforeWrite(this.label(abs, path));
     }
-    for (const p of pairs) {
-      this.backup(p.from, p.src);
-      this.backup(p.to, p.dst);
-    }
-    for (const w of writes) this.backup(w.path, w.abs);
+    this.backup([...ends, ...writes]);
     const renamed: typeof pairs = [];
     const written: typeof writes = [];
     const made: string[] = [];
@@ -408,12 +599,18 @@ export class SafeFiles {
     await this.afterWrite([...new Set(changed)]);
   }
 
-  private checkUnchanged(path: string, abs: string): void {
+  private checkUnchanged(path: string, abs: string, editor = false): void {
     const known = this.hashes.get(abs);
     if (known === undefined) return;
     const current = fileHash(abs) ?? "missing";
     if (current !== known) {
-      fail(`File ${path} changed since you read it; read it again before writing.`);
+      if (known === null || (editor && /\.(tres|res)$/.test(path))) {
+        const reason = known === null ? "differs from disk" : "changed since you read it";
+        fail(
+          `${path} ${reason}; use godot_resource read {reload: true, discard: true} to keep the file or save {overwrite: true} to keep the editor copy.`,
+        );
+      }
+      fail(`File ${path} changed since you read it; read it again with godot_files read before writing.`);
     }
   }
 
@@ -434,17 +631,20 @@ export class SafeFiles {
   }
 
   /**
-   * Copies the original once per session (the earliest original wins); records files that did not
+   * Copies each original once per session (the earliest original wins); records files that did not
    * exist yet. A folder is backed up file by file, so it never overlaps a file backed up earlier.
-   * `content`: what the file held before (null: nothing), when it has changed on disk already.
+   * `content`: what the files held before (null: nothing), when they have changed on disk already.
+   * Returns for each file only the paths this call added to the manifest, which it writes once.
    */
-  private backup(path: string, abs: string, content?: Buffer | null): void {
+  private backup(files: Array<{ path: string; abs: string }>, content?: Buffer | null): string[][] {
     const dir = this.backupDir();
     const manifestPath = join(dir, "manifest.json");
     const manifest: BackupEntry[] = existsSync(manifestPath) ? readManifest(manifestPath) : [];
+    const known = new Set(manifest.map((e) => e.path));
     const add = (p: string, a: string): void => {
       const label = this.label(a, p);
-      if (manifest.some((e) => e.path === label)) return;
+      if (known.has(label)) return;
+      known.add(label);
       const target = join(dir, "files", backupName(label));
       if (content !== undefined) {
         if (content) {
@@ -469,22 +669,33 @@ export class SafeFiles {
       }
       manifest.push({ path: label, existed });
     };
-    add(path, abs);
+    const added = files.map((f) => {
+      const start = manifest.length;
+      add(f.path, f.abs);
+      return manifest.slice(start).map((entry) => entry.path);
+    });
     mkdirSync(dir, { recursive: true });
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 1));
+    return added;
   }
 
   /** Records what the session left at these paths, so revert can tell when someone changed them since. */
-  private noteLeft(files: Array<{ path: string; abs: string }>): void {
+  private noteLeft(files: Array<{ path: string; abs: string }>, unused?: Set<string>): void {
     this.updateManifest((manifest) => {
+      if (unused?.size) {
+        for (let i = manifest.length - 1; i >= 0; i--) {
+          if (unused.has(manifest[i]!.path)) manifest.splice(i, 1);
+        }
+      }
+      const entries = new Map(manifest.map((e) => [e.path, e]));
       for (const f of files) {
-        const entry = manifest.find((e) => e.path === this.label(f.abs, f.path));
+        const entry = entries.get(this.label(f.abs, f.path));
         if (entry && !entry.dir) entry.left = treeHash(f.abs);
       }
     });
   }
 
-  /** Marks scenes the editor saved along with edits this session may not have made (files.gd edited_by_others). */
+  /** Marks files the editor saved along with edits this session may not have made. */
   savedWithOthers(paths: string[]): void {
     this.updateManifest((manifest) => {
       for (const entry of manifest) if (paths.includes(entry.path)) entry.others = true;
@@ -520,7 +731,9 @@ export class SafeFiles {
     const manifest = readManifest(manifestPath);
     await this.settle();
     const known = new Set(manifest.map((e) => e.path));
-    const unsaved = (await this.unsavedScenes()).filter((path) => known.has(path));
+    const scripts = manifest.some((e) => e.path.endsWith(".gd")) ? await this.unsavedScripts() : [];
+    const resources = manifest.some((e) => /\.(tres|res)$/.test(e.path)) ? await this.unsavedResources() : [];
+    const unsaved = [...(await this.unsavedScenes()), ...scripts, ...resources].filter((path) => known.has(path));
     if (unsaved.length) {
       fail(
         `${listed(unsaved)} ${unsaved.length === 1 ? "is" : "are"} open in the editor with unsaved changes; save or undo them there, then revert again.`,
@@ -558,7 +771,14 @@ export class SafeFiles {
       if (existsSync(abs)) await unlocked(entry.path, () => rmSync(abs, { recursive: true }));
       if (!isNew(entry, i)) {
         mkdirSync(dirname(abs), { recursive: true });
-        copyRecursive(join(dir, "files", backupName(entry.path)), abs);
+        const backup = join(dir, "files", backupName(entry.path));
+        copyRecursive(backup, abs);
+        // On Linux the restored copy gets a fresh timestamp. Godot sees a newer project.godot
+        // as an outside change even after project.reload has applied the restored settings.
+        if (entry.path === "res://project.godot") {
+          const { atime, mtime } = statSync(backup);
+          utimesSync(abs, atime, mtime);
+        }
         restored.push(entry.path);
       } else {
         removed.push(entry.path);
@@ -574,7 +794,7 @@ export class SafeFiles {
       this.remember(entry.path);
     }
     await unlocked(`the backup of session ${session}`, () => rmSync(dir, { recursive: true }));
-    await this.afterWrite([...restored, ...removed]);
+    await this.afterWrite([...restored, ...removed], true);
     return { session, restored, removed };
   }
 }
@@ -590,4 +810,21 @@ function readManifest(manifestPath: string): BackupEntry[] {
   if (!Array.isArray(manifest) || !manifest.every(valid))
     fail(`${manifestPath} is not a session backup manifest; delete that folder by hand if it is not needed.`);
   return manifest;
+}
+
+/** A file writeMany wrote, with what it takes to put it back. */
+interface Written {
+  path: string;
+  abs: string;
+  label: string;
+  /** Its bytes before the call (null: it did not exist). */
+  before: Buffer | null;
+  /** Its hash as the agent last read it, before the call. */
+  known: string | null | undefined;
+  /** Already in session.written before the call. */
+  listed: boolean;
+  /** Hash of the bytes the call wrote. */
+  wrote: string;
+  /** The first folder the call made for it. */
+  made: string | undefined;
 }

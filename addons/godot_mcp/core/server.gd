@@ -12,6 +12,7 @@ signal notified(peer_id: int, method: String, params: Dictionary)
 ## Emitted before each request runs: (peer_id, method).
 signal request_started(peer_id: int, method: String)
 
+const McpDialogs := preload("res://addons/godot_mcp/core/dialogs.gd")
 const BUFFER_SIZE := 64 * 1024 * 1024
 const PAUSED_MESSAGE := (
 	"Paused by the developer in the Godot editor; " + "wait until they press Resume, then retry."
@@ -168,14 +169,7 @@ func _ping(dialogs: bool) -> Dictionary:
 		out.running = _in_flight.method
 		out.running_ms = Time.get_ticks_msec() - int(_in_flight.since)
 	if dialogs:
-		var root := EditorInterface.get_base_control().get_tree().root
-		var shown := root.find_children("*", "AcceptDialog", true, false).filter(
-			func(d: AcceptDialog) -> bool: return d.visible
-		)
-		out.dialogs = shown.map(
-			func(d: AcceptDialog) -> String:
-				return ("%s: %s" % [d.title, d.dialog_text]).strip_edges().left(200)
-		)
+		out.dialogs = McpDialogs.list()
 	return out
 
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Checks the built program the way an MCP client meets it, with no Godot needed:
-//  - `--version` prints the version;
+//  - `--version` prints the version, `--help` the commands;
+//  - the archive stage holds INSTALL.md;
 //  - stdout carries only JSON-RPC lines (a stray warning there would break every client);
 //  - `tools/list` is byte for byte what the source server answers.
 // Usage: node scripts/check-binary.mjs [path to the program]   (default dist/godot-mcp[.exe])
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -68,6 +69,10 @@ function ask(command, args) {
 try {
   const version = execFileSync(program, ["--version"], { cwd, encoding: "utf8" }).trim();
   if (version !== VERSION) fail(`--version printed "${version}", expected ${VERSION}.`);
+  const help = execFileSync(program, ["--help"], { cwd, encoding: "utf8" });
+  if (!/install <project>/.test(help) || !help.includes("--version")) fail(`--help printed: ${help.slice(0, 200)}`);
+  const stage = join(root, "dist", "build", "archive");
+  if (existsSync(stage) && !existsSync(join(stage, "INSTALL.md"))) fail(`${stage} has no INSTALL.md.`);
 
   const built = await ask(program, []);
   const source = await ask(process.execPath, [join(root, "server", "src", "main.ts")]);

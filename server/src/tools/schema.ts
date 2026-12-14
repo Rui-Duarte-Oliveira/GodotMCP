@@ -122,6 +122,8 @@ export function helpFor(tool: Tool, actionName?: string): unknown {
     for (const [p, schema] of Object.entries(action.params ?? {})) {
       params[p] = describeParam(schema);
     }
+    if (actionName && action.editor && action.edits)
+      params.ops = "array (optional) — Edits in one undo action. Parameters beside ops apply to each edit.";
     out[name] = {
       desc: action.desc,
       params,

@@ -48,7 +48,10 @@ func set_cells(p: Dictionary) -> Variant:
 	var layer: Variant = _layer(p)
 	if ctx.is_err(layer):
 		return layer
-	var cells: Variant = _cells(p.get("cells", []))
+	var raw: Array = p.get("cells", [])
+	if raw.any(func(c: Variant) -> bool: return c is Array and c.size() > 2):
+		return _set_rows(layer, raw)
+	var cells: Variant = _cells(raw)
 	if ctx.is_err(cells):
 		return cells
 	var t: Variant = _tile_ref(layer, p)
@@ -61,6 +64,33 @@ func set_cells(p: Dictionary) -> Variant:
 			for c in cells:
 				layer.set_cell(c, t.source, t.tile, t.alt)
 	)
+
+
+## The same rows get_cells returns. Validate them all before touching the layer.
+func _set_rows(layer: TileMapLayer, rows: Array) -> Variant:
+	var tiles := {}
+	for row: Variant in rows:
+		if not row is Array or row.size() != 6 or not row.all(_integer):
+			return ctx.err("Pass [x, y, source, atlas_x, atlas_y, alt] integers for every cell.")
+		var key := Vector4i(row[2], row[3], row[4], row[5])
+		if not tiles.has(key):
+			var tile := {"source": key.x, "tile": [key.y, key.z], "alt": key.w}
+			var ref: Variant = _tile_ref(layer, tile)
+			if ctx.is_err(ref):
+				return ref
+			tiles[key] = true
+	return _edit_cells(
+		layer,
+		"set %d cells" % rows.size(),
+		func() -> void:
+			for row: Array in rows:
+				var at := Vector2i(row[0], row[1])
+				layer.set_cell(at, int(row[2]), Vector2i(row[3], row[4]), int(row[5]))
+	)
+
+
+func _integer(value: Variant) -> bool:
+	return value is int or (value is float and value == floorf(value))
 
 
 func erase(p: Dictionary) -> Variant:

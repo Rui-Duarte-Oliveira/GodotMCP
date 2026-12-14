@@ -86,9 +86,14 @@ export const allTools: Tool[] = [
   docsTool,
 ];
 
-/** Tools for the configured toolsets ("all", or names like "core,scene,game"); godot_help is always on. */
+/** Named presets of toolsets and tools. */
+const PRESETS: Record<string, string[]> = {
+  code: ["core", "script", "scene", "godot_resource", "godot_test", "godot_run", "godot_logs"],
+};
+
+/** Tools for the configured toolsets ("all", "code", or names like "core,scene,game"); godot_help is always on. */
 export function activeTools(toolsets: string[]): Tool[] {
-  const wanted = new Set(toolsets);
+  const wanted = new Set(toolsets.flatMap((t) => PRESETS[t] ?? [t]));
   const picked = wanted.has("all")
     ? allTools
     : allTools.filter((t) => wanted.has(t.toolset ?? "core") || wanted.has(t.name));

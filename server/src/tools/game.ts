@@ -41,13 +41,19 @@ export default defineTool({
   toolset: "game",
   summary: "Inspect and drive the running game.",
   actions: {
+    visibility: {
+      desc: "Check a live 2D or 3D node for hidden parents, transparency, clipping, viewport layers and camera culling. Does not detect occlusion by other objects.",
+      params: { run, node },
+      run: (a, ctx) => game(ctx, "game.visibility", a),
+    },
     tree: {
-      desc: 'Live nodes as "path (Class)", depth-first and paged; filter by type or name pattern (a filter searches the whole tree unless depth is given; default depth 4).',
+      desc: 'Live nodes as "path (Class)", depth-first and paged; filter by type, group or name pattern (a filter searches the whole tree unless depth is given; default depth 4).',
       params: {
         run,
         node,
         depth: z.number().optional(),
         type: z.string().optional(),
+        group: z.string().optional(),
         pattern: z.string().optional().describe('Regex or glob on node names, e.g. "Enemy\\d" or "*Button"'),
         limit: z.number().optional(),
         offset: z.number().optional(),
@@ -101,16 +107,22 @@ export default defineTool({
       run: (a, ctx) => game(ctx, "game.watch", a, 120000),
     },
     wait: {
-      desc: 'Wait for a node\'s signal (returns its args) or until condition is true (the same evaluator as godot_scenario: scene, tree, root and autoloads by name, scene methods like get_node() bare; casts and ^"…" work). Keep timeout under ~100 s (clients stop waiting at ~120 s).',
+      desc: 'Wait for a node\'s signal (returns its args) or until condition is true (the same evaluator as godot_scenario: scene, tree, root and autoloads by name, scene methods like get_node() bare; casts and ^"…" work); or, with seconds alone, that many real seconds, also while paused ({waited, frames}). Keep timeout under ~100 s (clients stop waiting at ~120 s).',
       params: {
         run,
         node,
         signal: z.string().optional(),
         condition: z.string().optional(),
         timeout: z.number().optional().describe("Seconds (default 10)"),
+        seconds: z.number().optional().describe("Without signal or condition: real seconds to wait, at most 100"),
       },
       example: { node: ".", signal: "spun", timeout: 5 },
-      run: (a, ctx) => game(ctx, "game.wait", { ...a, timeout_ms: seconds(a, 10) }, seconds(a, 10) + 5000),
+      run: (a, ctx) => {
+        if (a.seconds === undefined)
+          return game(ctx, "game.wait", { ...a, timeout_ms: seconds(a, 10) }, seconds(a, 10) + 5000);
+        if (a.signal || a.condition) fail("Pass seconds alone, or signal or condition with timeout.");
+        return game(ctx, "game.wait_seconds", { run: a.run, seconds: a.seconds }, a.seconds * 1000 + 5000);
+      },
     },
     signals: {
       desc: "Record signals emitted by node (comma-separated paths; descendants up to depth) over frames or timeout seconds: [{t, node, signal, args}].",
@@ -146,7 +158,7 @@ export default defineTool({
       run: (a, ctx) => game(ctx, "game.near", a),
     },
     reload: {
-      desc: "Hot-reload into the running game the scripts (instances keep their state), shaders and resources changed since it started or the last reload, or the given paths. Scenes apply to new instances.",
+      desc: "Hot-reload changed scripts, shaders and resources since startup or the last reload, or the given paths. Existing instances keep their property values even when exported defaults change. Scenes apply to new instances.",
       params: { run, paths: z.array(z.string()).optional() },
       example: { paths: ["res://world/weather.gd", "res://world/fog.gdshader"] },
       run: (a, ctx) => game(ctx, "game.reload", a, 120000),

@@ -6,13 +6,13 @@ import {
   listImports,
   readDefaults,
   readImport,
-  reimportFiles,
-  setImport,
   setLoop,
+  reimportSelection,
+  setImports,
   setProjectSettings,
   TEXTURE_SETTINGS,
 } from "../content/import.ts";
-import { optValues, values } from "./params.ts";
+import { optValues } from "./params.ts";
 import { fail } from "../errors.ts";
 import { toLiteral } from "../project/literal.ts";
 import { defineTool } from "./registry.ts";
@@ -29,6 +29,13 @@ function paginate<T>(items: T[], limit = 100, offset = 0) {
   };
 }
 
+const selection = {
+  path: path.optional(),
+  paths: z.array(z.string()).optional(),
+  pattern: z.string().optional(),
+  importer: z.string().optional(),
+  failed: z.boolean().optional(),
+};
 export default defineTool({
   name: "godot_import",
   toolset: "content",
@@ -38,25 +45,29 @@ export default defineTool({
     get: {
       desc: "Importer, resource type and import options of an asset.",
       params: { path },
-      run: async ({ path: p }: { path: string }, ctx) => readImport(ctx, p),
+      run: async ({ path: p }, ctx) => readImport(ctx, p),
     },
     set: {
-      desc: "Change import options, then reimport and wait until done (reimport: false to skip).",
-      params: { path, values, reimport: z.boolean().optional() },
-      example: { path: "res://textures/hero.png", values: { "compress/mode": 2, "mipmaps/generate": true } },
+      desc: "Set options by name or number across assets, or switch importer without values.",
+      params: {
+        ...selection,
+        values: optValues,
+        reimport: z.boolean().optional(),
+        from_importer: z
+          .string()
+          .optional()
+          .describe("Filter by current importer when switching. With values, importer itself filters."),
+        force: z.boolean().optional(),
+      },
+      example: { path: "res://textures", values: { "compress/mode": "Lossless" } },
       edits: true,
-      run: async (a: { path: string; values: Record<string, unknown>; reimport?: boolean }, ctx) =>
-        setImport(ctx, a.path, a.values, a.reimport ?? true),
+      run: async (a, ctx) => setImports(ctx, a),
     },
     reimport: {
-      desc: "Reimport assets and wait until the import finished.",
-      params: { path: path.optional(), paths: z.array(z.string()).optional() },
+      desc: "Import new or existing assets by file, folder, paths, glob, importer or failed: true.",
+      params: selection,
       edits: true,
-      run: async (a: { path?: string; paths?: string[] }, ctx) => {
-        const all = [...(a.path ? [a.path] : []), ...(a.paths ?? [])];
-        if (!all.length) fail("Pass path or paths.");
-        return reimportFiles(ctx, all);
-      },
+      run: async (a, ctx) => reimportSelection(ctx, a),
     },
     defaults: {
       desc: "Read, or set (values), importer defaults for new imports (importer: texture, wav, …) and texture filter/compression settings (rendering/textures/… keys).",
@@ -66,7 +77,7 @@ export default defineTool({
         values: { "mipmaps/generate": true, "rendering/textures/canvas_textures/default_texture_filter": 0 },
       },
       edits: true,
-      run: async (a: { importer?: string; values?: Record<string, unknown> }, ctx) => {
+      run: async (a, ctx) => {
         if (!a.values) return readDefaults(ctx, a.importer);
         const settings: Record<string, string> = {};
         const options: Record<string, unknown> = {};
@@ -99,13 +110,18 @@ export default defineTool({
       },
       example: { path: "res://audio/music.wav", value: true, mode: "forward", begin: 0, end: 44100 },
       edits: true,
-      run: async (a: { path: string; value: boolean; mode?: string; begin?: number; end?: number }, ctx) =>
-        setLoop(ctx, a),
+      run: async (a, ctx) => setLoop(ctx, a),
     },
     list: {
       desc: "Imported assets by importer (texture, wav, csv_translation, scene, …), type or path substring.",
-      params: { importer: z.string().optional(), type: z.string().optional(), pattern: z.string().optional(), ...page },
-      run: async (a: { importer?: string; type?: string; pattern?: string; limit?: number; offset?: number }, ctx) => {
+      params: {
+        failed: z.boolean().optional(),
+        importer: z.string().optional(),
+        type: z.string().optional(),
+        pattern: z.string().optional(),
+        ...page,
+      },
+      run: async (a, ctx) => {
         const all = listImports(ctx, a);
         const counts: Record<string, number> = {};
         for (const item of all) counts[item.importer] = (counts[item.importer] ?? 0) + 1;
@@ -115,7 +131,7 @@ export default defineTool({
     image: {
       desc: "Image metadata from the file header: size, format, alpha channel (a folder lists every image).",
       params: { path, ...page },
-      run: async (a: { path: string; limit?: number; offset?: number }, ctx) => {
+      run: async (a, ctx) => {
         const files = imagesIn(ctx, a.path);
         if (files.length === 1 && files[0] === ctx.project.normalize(a.path)) return imageInfo(ctx, a.path);
         if (!files.length) fail(`No images at ${a.path}.`);

@@ -2,6 +2,7 @@
 extends RefCounted
 ## 3D content: meshes, materials, lights, environments, cameras, CSG, GridMap and bakes.
 
+const McpDialogs := preload("res://addons/godot_mcp/core/dialogs.gd")
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const Props := preload("res://addons/godot_mcp/editor/content/props.gd")
 
@@ -317,9 +318,8 @@ func _bake_with_button(root: Node, n: Node, label: String, result_prop: String) 
 
 
 func _dialogs() -> Array:
-	return EditorInterface.get_base_control().find_children("*", "AcceptDialog", true, false).filter(
-		func(d: Node) -> bool:
-			return (d as Window).visible and not (d as AcceptDialog).dialog_text.is_empty()
+	return McpDialogs.visible().filter(
+		func(d: AcceptDialog) -> bool: return not d.dialog_text.is_empty()
 	)
 
 

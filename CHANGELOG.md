@@ -1,5 +1,105 @@
 # Changelog
 
+## [3.2.0] - 2026-12-14
+
+### Editor and files
+
+- Check open scenes for outside changes before saving and playing. Back up files saved
+  by Play, verify scene, resource and project settings writes, and keep failed edits open
+  for retry. Clean read-only tabs no longer block Play. Save As creates missing folders.
+- Report dirty background tabs on 4.6 and reload all rewritten tabs before 4.7. Moving
+  an autoload no longer prompts a project reload. `also_saved` omits identical rewrites.
+- Report frozen editors and open dialogs. Reply to recognized prompts by button ID.
+- `godot_editor state` lists `unsaved_scripts`, `unsaved_resources` and `changed_on_disk`.
+  `godot_editor stop` saves or discards scenes and resources, and `save: true` also saves
+  project scripts. Resolve script conflicts between tab and disk in the editor first.
+- `godot_resource read` warns about a stale editor copy and keeps the disk change protected
+  until `read {reload: true, discard: true}` or `save {overwrite: true}`. `godot_resource
+  diff` compares stored values, including scripts and nested resources.
+- `godot_files delete` closes saved scenes and refuses dirty ones. `godot_files move`
+  reopens saved scene tabs at their new paths on 4.5+ and refuses dirty ones, including
+  scenes whose references it would rewrite. `godot_editor state` lists open scenes missing
+  from disk. New scenes have a UID before the first editor scan. Moving files that open
+  scenes depend on no longer crashes the editor.
+- `godot_files copy_from` copies files, folders and sidecars from another project into
+  `res://`. It skips version control, editor caches and secrets, rejects duplicate UIDs
+  and escaping links, and requires `overwrite: true` to replace files.
+  `godot_uid fix` and `copy_from` keep track of the scripts and `.import` files they rewrite.
+- `godot_session status` and `end` list outside edits. For earlier sessions, `status`
+  lists files and `end` gives counts.
+
+### Scripts and tests
+
+- Apply `godot_script patch` edits across scripts. Single and multi-script patches
+  type-check the changed files.
+  Failed patches and copies roll back partial writes and report files they could not restore.
+- `godot_validate` reloads changed scripts, accepts warning codes to `ignore` and flags
+  stale scene properties. Validation and rescan report unsaved script conflicts.
+  The server refuses to overwrite these scripts.
+- `godot_exec` can run project code in a fresh headless Godot with autoloads, `args` and
+  `env`. It reports output, errors, nonzero exits and files changed during the run.
+  The log records environment variable names only. On Godot 4.6+ it restores the header
+  UIDs that `ResourceSaver.save` drops from existing `.tres` and `.tscn` files and lists
+  them in `uids_restored`; `uids_lost` says how to restore the rest by hand.
+- Snippets ignore warnings. The language server checks editor snippets for syntax errors
+  before compilation when available. On Godot 4.5+, `godot_exec` explains placeholder
+  scripts in the editor and suggests bindings for game snippets that call `get_tree()`.
+  Relative preloads work before 4.6 in file snippets and script reloads. `godot_exec`
+  returns the first 10 errors and counts the rest in `errors_omitted`.
+- Preserve control characters in replies and handle colour codes in output and debug
+  messages. Collect final output even when another process inherits Godot's pipes.
+- Test failures preserve paths with spaces and include printed output. GdUnit4 diffs mark
+  expected-only text with `[-…-]` and actual-only text with `{+…+}`. Check `warning` and
+  `exit_code` for runner failures such as leftover orphan nodes.
+- `godot_test run` lists the slowest tests on long runs. Use `repeat` (1–20) to find flaky
+  tests. `failed_runs_detail` includes earlier failures and timeouts before the first result.
+  `path` also takes a test folder with all three runners.
+- Report stale script patches before matching text. `godot_code` references and renames
+  skip comments and strings. Script conflicts make validation return `ok: false`, and the
+  messages say how to resolve them.
+
+### Assets and games
+
+- Discover assets, reimport unchanged files headlessly, set options in bulk by name
+  or number and switch importers. Skip unsupported files in mixed folders, report failures
+  per asset and restore failed edits.
+- Preview resources and compare unsaved edits with disk. Use `edit` with `save: true`
+  to save after all edits succeed, or `save` with several paths. A partial failure lists
+  saved files and keeps their backups.
+- `godot_resource create` supports `replace: true` to keep an existing UID and `verbose: true`
+  to inspect assigned values. Headless creation assigns new UIDs on 4.6+.
+- Accept typed array and dictionary constructors with resources, packed string arrays
+  and new sub-resources in typed lists. Edit standalone animation graphs and blend-space
+  points, paint mixed tiles in one edit and find dependency cycles. Typed dictionary
+  entries are checked one by one instead of Godot dropping them all.
+- Start muted background games or pass `env` to a process run. `until_exit: true` returns
+  the exit code, elapsed time and last 100 lines, without `ready`. **`godot_run wait` now
+  returns `exit_code` instead of `code`** when waiting for exit.
+- List visible controls, diagnose visibility, query navigation paths and filter the game
+  tree by group. Blocking input releases held buttons. Timed waits work while paused.
+  Path queries on maps without navigation regions say so. `godot_ui audit` uses the project
+  theme and defaults to the project viewport size.
+- `godot_input block` also blocks `real: true` input, which then fails with a message.
+  Real input on Windows keeps working after switching projects.
+- Frame a node with a temporary camera and enable debug drawing for screenshots.
+  `godot_perf profile` accepts seconds. Both `profile` and `spikes` can run code in the
+  first sampled frame. Verbose spike reports include all frame times. **`godot_perf
+  monitors` names its one-second peaks `process_max_ms` and `physics_max_ms`**, gives units
+  for raw monitors and keeps microsecond precision in time averages.
+- Fold repeated editor errors and game log lines into entries with counts and rates.
+  Log `limit` counts distinct entries.
+
+### Setup
+
+- Include `INSTALL.md` in the archive and support `--help`. At startup or install, back up
+  and update an existing addon if it differs. `godot_status` flags editors that need a
+  restart and reports the Windows console wrapper. The addon ships its script `.uid`
+  sidecars, and an update keeps a project's existing ones. `godot_uid check` no longer
+  expects `.cs.uid` files, which standard Godot does not write.
+- Add the `code` tool preset and clarify tool summaries, `godot_help` and the agent guide.
+  `godot_docs search` ranks a class and member named together, as in "play animation",
+  and suggests manual sections when a multiword query finds nothing.
+
 ## [3.1.1] - 2026-12-10
 
 ### First public release

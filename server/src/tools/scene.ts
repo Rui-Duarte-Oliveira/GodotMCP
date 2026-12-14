@@ -32,7 +32,7 @@ export default defineTool({
   name: "godot_scene",
   toolset: "scene",
   summary:
-    "Scenes: read tree (filters, pages), create, save/save-as, instantiate, inherit, diff, find nodes across scenes.",
+    "Scenes: read tree (filters, pages), create, save/save-as, instantiate, inherit, diff, find nodes across scenes. Save once at the end; also_saved lists other files Godot wrote.",
   actions: {
     read: {
       desc: "Nodes of a scene in tree order (path, type; script/groups/instance only if set). Filters combine; paginated.",
@@ -62,16 +62,16 @@ export default defineTool({
       },
     },
     save: {
-      desc: "Save the scene (open in the editor) to its file.",
-      params: { scene },
+      desc: "Save the open scene. Godot can also write unsaved scripts and resources, listed in also_saved.",
+      params: { scene, overwrite: z.boolean().optional() },
       edits: true,
-      run: async (args: { scene?: string }, ctx) =>
+      run: async (args, ctx) =>
         savingScenes(ctx, [await sceneOrCurrent(ctx, args.scene)], () =>
           ctx.editor.call<{ saved: string }>("scene.save", args),
         ),
     },
     save_as: {
-      desc: "Save the scene to a new file; the editor then edits the new file.",
+      desc: "Save the scene to a new file and edit it there. Godot can also write unsaved scripts and resources, listed in also_saved.",
       params: { scene, path: z.string().describe("res:// path of the new .tscn") },
       edits: true,
       run: async (args: { scene?: string; path: string }, ctx) => {

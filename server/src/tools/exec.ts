@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
+import { execHeadless } from "../exec/headless.ts";
+import { precheckSnippet } from "../exec/precheck.ts";
 import { syncEditorRuns } from "../game/launch.ts";
+import { stripAnsi } from "../godot-text.ts";
 import { resourceTimes, writtenSince } from "../project/mtimes.ts";
 import { defineTool } from "./registry.ts";
 
@@ -14,7 +17,10 @@ function describeSaved(ctx: Ctx, abs: string): string {
   return `${res} (${nodes} node${nodes === 1 ? "" : "s"})`;
 }
 
-/** Snippets compile with static typing: `:=` on a Variant (get_main_loop(), get_node()) cannot infer a type. */
+function plainOutput(result: Record<string, unknown>): Record<string, unknown> {
+  return typeof result.output === "string" ? { ...result, output: stripAnsi(result.output) } : result;
+}
+
 function typingHint(error: Error): never {
   if (!/Cannot infer the type/.test(error.message)) throw error;
   fail(
@@ -22,51 +28,93 @@ function typingHint(error: Error): never {
   );
 }
 
+function placeholderHint(text: string): void {
+  if (!/placeholder/i.test(text)) return;
+  const name = /base '\w+ \((\w+)\)'/.exec(text)?.[1];
+  fail(
+    `${name ?? "The script"} is not a @tool script, so the editor only holds a placeholder of it; run this with target: "headless" (or in a running game).`,
+  );
+}
+
+function bindingsHint(error: Error, bindings: string): never {
+  const m = /^(.*"(?:get_tree|get_node|get_parent|get_viewport|add_child)\(\)" not found in base self)/.exec(
+    error.message,
+  );
+  if (!m) typingHint(error);
+  fail(`${m[1]}; a snippet is not a node; use the bindings ${bindings}.`);
+}
+
 export default defineTool({
   name: "godot_exec",
   toolset: "core",
   summary:
-    "Run a GDScript snippet or a script file's run() in the editor (@tool) or the running game; returns its value and output.",
+    "Run GDScript or a file's run() in the editor (@tool, default), a running game or a fresh headless Godot. Returns the value and output.",
   actions: {
     run: {
-      desc: 'Run code as the body of run() (top-level `func` blocks become helpers). A one-line expression returns its value. Typed bindings: editor `editor`, `scene`, `tree`; game `tree`, `scene`, `root`. Static typing applies: `:=` cannot infer from a Variant (get_node(), get_main_loop()); write `var hud: Control = scene.get_node("UI/HUD") as Control`. Or file: a script\'s run(), fresh from disk. Arrays/dictionaries come back as JSON; editor snippets list scenes/resources they saved.',
+      desc: 'Pass a run() body with top-level func helpers, a single expression or a script file. Editor bindings are editor, scene and tree. Games expose tree, scene and root. Headless runs load autoloads and expose tree, root and args. Type Variant results explicitly, e.g. `var hud: Control = scene.get_node("UI/HUD") as Control`. Arrays and dictionaries return as JSON. Editor runs list saved resources and scenes. Headless runs list files changed during execution and restore existing .tres and .tscn header UIDs on ResourceSaver saves (4.6+).',
       params: {
         code: z.string().optional().describe("GDScript statements or one expression"),
         file: z
           .string()
           .optional()
           .describe("res:// script to run instead of code: its run() (declare var editor/scene/tree to get them)"),
-        target: z.enum(["editor", "game"]).optional().describe("default editor"),
+        target: z
+          .enum(["editor", "game", "headless"])
+          .optional()
+          .describe("default editor; headless: a fresh headless Godot of the project per call"),
+        args: z
+          .array(z.string())
+          .optional()
+          .describe("headless: user arguments (after --), read with OS.get_cmdline_user_args()"),
+        env: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe("headless: environment variables; exec.log records their names only"),
         run: z.string().optional().describe("run id for target game; default the newest run"),
         timeout: z.number().min(1).max(600).optional().describe("Seconds to wait (default 60)"),
       },
       example: { code: 'var player: Node2D = scene.get_node("Player") as Node2D\nreturn player.position' },
       edits: true,
-      run: async (
-        {
-          code,
-          file,
-          target,
-          run,
-          timeout,
-        }: { code?: string; file?: string; target?: "editor" | "game"; run?: string; timeout?: number },
-        ctx,
-      ) => {
+      run: async ({ code, file, target = "editor", run, args, env, timeout = 60 }, ctx) => {
         if (!ctx.config.allow_exec) fail("godot_exec is disabled by allow_exec: false in godot-mcp.json.");
         if ((code === undefined) === (file === undefined))
           fail("Pass code (GDScript statements) or file (a res:// script with func run()), not both.");
-        const where = target ?? "editor";
-        if (where === "game") await syncEditorRuns(ctx);
-        const runId = where === "game" ? ctx.runs.get(run).id : undefined;
+        if (target !== "headless" && (args || env)) fail('args and env apply to target: "headless".');
+        if (target === "game") await syncEditorRuns(ctx);
+        const runId = target === "game" ? ctx.runs.get(run).id : undefined;
         const params = file !== undefined ? { file: ctx.project.normalize(file) } : { code };
+        // Environment values can be secrets: only their names are logged.
+        const names = Object.keys(env ?? {});
+        let extra = "";
+        if (args?.length) extra += `args: ${JSON.stringify(args)}\n`;
+        if (names.length) extra += `env: ${names.join(", ")}\n`;
         ctx.appendLog(
           "exec.log",
-          `--- ${new Date().toISOString()} ${where}${runId ? ` ${runId}` : ""}\n${code ?? `file: ${params.file}`}\n`,
+          `--- ${new Date().toISOString()} ${target}${runId ? ` ${runId}` : ""}\n${extra}${code ?? `file: ${params.file}`}\n`,
         );
-        const ms = (timeout ?? 60) * 1000;
-        if (where === "game") return ctx.runs.call(runId, "exec", params, ms).catch(typingHint);
+        const ms = timeout * 1000;
+        if (target === "headless")
+          return execHeadless(ctx, { ...params, args, env, timeoutMs: ms }).catch((e: Error) =>
+            bindingsHint(e, "tree, root and args"),
+          );
+        if (target === "game")
+          return ctx.runs
+            .call(runId, "exec", params, ms)
+            .then((r) => plainOutput(r as Record<string, unknown>))
+            .catch((e: Error) => bindingsHint(e, "tree, root and scene"));
+        if (code !== undefined) {
+          const variant = await precheckSnippet(ctx, code).catch(typingHint);
+          if (variant !== undefined) Object.assign(params, { variant });
+        }
         const before = resourceTimes(ctx.project);
-        const result = await ctx.editor.call<Record<string, unknown>>("exec.run", params, ms).catch(typingHint);
+        const result = await ctx.editor
+          .call<Record<string, unknown>>("exec.run", params, ms)
+          .then(plainOutput)
+          .catch((e: Error) => {
+            placeholderHint(e.message);
+            return typingHint(e);
+          });
+        if (Array.isArray(result.errors)) placeholderHint(result.errors.join("\n"));
         const saved = writtenSince(ctx.project, before);
         if (!saved.length) return result;
         const paths = saved.map((abs) => ctx.project.res(abs));

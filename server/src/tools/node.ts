@@ -23,7 +23,8 @@ function edit(verb: string, desc: string, params: Action["params"], example?: Re
 export default defineTool({
   name: "godot_node",
   toolset: "scene",
-  summary: "Nodes: structure, properties (one or many nodes), groups, meta, script, owner. Live, undoable.",
+  summary:
+    "Nodes: structure, properties (one or many nodes), groups, meta, script, owner. Live, undoable. set takes node, property, value; ops batches several.",
   actions: {
     add: edit(
       "add",
@@ -61,7 +62,7 @@ export default defineTool({
     },
     set: edit(
       "set",
-      'Set a property (typed: literals, enum names, resources, node paths; "position:x" for a component).',
+      'Set a property using a literal, enum name, resource or node path. Use "position:x" for a component. An empty changed list means the value already matched.',
       { node, property: z.string(), value },
       { node: "Player", property: "position", value: "Vector2(100, 50)" },
     ),

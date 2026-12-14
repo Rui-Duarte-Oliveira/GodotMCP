@@ -29,6 +29,8 @@ func methods() -> Dictionary:
 		"editor.close": close,
 		"editor.save": save,
 		"editor.save_all": save_all,
+		"editor.save_scripts": save_scripts,
+		"editor.close_opened": close_opened,
 		"editor.select": select,
 		"editor.inspect": inspect,
 		"editor.screen": screen,
@@ -44,11 +46,14 @@ func methods() -> Dictionary:
 ## Resource and scene files the editor has loaded. A save also writes any of these it considers
 ## edited, so the server copies them first (editor/saving.ts savingAlong).
 func cached_files(_p: Dictionary) -> Variant:
+	# Open scenes are not always in ResourceLoader's cache. Older editors can save
+	# background tabs even when only the active tab is listed as dirty.
+	var open := ctx.open_scene_paths()
 	return Common.project_files().filter(
 		func(path: String) -> bool:
 			return (
 				path.get_extension() in ["tres", "res", "tscn", "scn"]
-				and ResourceLoader.has_cached(path)
+				and (ResourceLoader.has_cached(path) or open.has(path))
 			)
 	)
 
@@ -64,7 +69,7 @@ func state(_p: Dictionary) -> Variant:
 				else str(n.name)
 			)
 		)
-	return {
+	var out := {
 		"open":
 		Array(ctx.open_scene_paths()).filter(
 			func(path: String) -> bool: return not path.is_empty()
@@ -76,15 +81,41 @@ func state(_p: Dictionary) -> Variant:
 		"playing":
 		EditorInterface.get_playing_scene() if EditorInterface.is_playing_scene() else "",
 	}
+	var scripts: Array = ctx.server.methods["files.unsaved_scripts"].call({})
+	var resources: Array = ctx.server.methods["resource.unsaved"].call({})
+	var changed: Array = ctx.server.methods["files.changed_on_disk"].call({})
+	if not scripts.is_empty():
+		out.unsaved_scripts = scripts
+	if not resources.is_empty():
+		out.unsaved_resources = resources
+	if not changed.is_empty():
+		out.changed_on_disk = changed
+	return out
 
 
 func open(p: Dictionary) -> Variant:
 	var path := ctx.normalize_path(str(p.get("scene", "")))
 	if not path.ends_with(".tscn") and not path.ends_with(".scn"):
 		return ctx.err('Pass scene: "res://….tscn" to open.')
+	# Reopening a moved tab must not make a developer's tab eligible for close_opened.
+	var old := str(p.get("reopened_from", ""))
+	var previous: Variant = ctx.opened_by_agent.get(old)
 	var root: Variant = ctx.scene_root(path)
 	if ctx.is_err(root):
 		return root
+	if not old.is_empty():
+		ctx.opened_by_agent.erase(old)
+		if previous == null:
+			ctx.opened_by_agent.erase(path)
+		else:
+			ctx.opened_by_agent[path] = previous
+	if p.get("reload", false):
+		if _dirty().has(path) and not p.get("discard", false):
+			return ctx.err("%s has unsaved changes; save it first or pass discard: true." % path)
+		var result: Dictionary = await ctx.server.methods["files.reload_scene"].call({"path": path})
+		if ctx.is_err(result):
+			return result
+		return {"current": path, "reloaded": path}
 	return {"current": path}
 
 
@@ -99,7 +130,7 @@ func close(p: Dictionary) -> Variant:
 	if _dirty().has(path):
 		if not bool(p.get("discard", false)):
 			return ctx.err("%s has unsaved changes; save it first or pass discard: true." % path)
-		EditorInterface.reload_scene_from_path(path)
+		await ctx.reload_tab(path)
 	var error := await _close_tab(path)
 	if error != OK or ctx.open_scene_paths().has(path):
 		return ctx.err(
@@ -123,6 +154,9 @@ func save(p: Dictionary) -> Variant:
 		return ctx.err(
 			"The current scene has never been saved; use godot_scene save_as with a path."
 		)
+	var conflict := ctx.check_scene_save([path], p)
+	if ctx.is_err(conflict):
+		return conflict
 	var others: Array = _edited_by_others([path])
 	var error := EditorInterface.save_scene()
 	if error != OK:
@@ -132,34 +166,45 @@ func save(p: Dictionary) -> Variant:
 	var out := {"saved": [path]}
 	if not others.is_empty():
 		out.others = others
-	if bool(p.get("close", false)):
-		out.closed = await _close_opened([path])
 	return out
 
 
 func save_all(p: Dictionary) -> Variant:
-	var dirty := _dirty()
-	var paths: Array = (
-		dirty.keys()
-		if EditorInterface.has_method("get_unsaved_scenes")
-		else Array(ctx.open_scene_paths())
-	)
+	var paths: Array = ctx.server.methods["files.may_save"].call({})
+	var conflict := ctx.check_scene_save(paths, p)
+	if ctx.is_err(conflict):
+		return conflict
 	var others: Array = _edited_by_others(paths)
 	EditorInterface.save_all_scenes()
 	var left := await _dirty_after_save()
-	if EditorInterface.has_method("get_unsaved_scenes") and not left.is_empty():
+	if not left.is_empty():
 		return ctx.err(
 			(
 				"These scenes are still unsaved: %s; check the Output panel."
 				% ", ".join(PackedStringArray(left.keys()))
 			)
 		)
-	var out := {"saved": paths}
+	var out := {"saved": ctx.server.methods["files.saved"].call({})}
 	if not others.is_empty():
 		out.others = others
-	if bool(p.get("close", false)):
-		out.closed = await _close_opened(ctx.opened_by_agent.keys())
 	return out
+
+
+## Save All Scenes skips scripts when there is no dirty scene. On stop with save,
+## use the script editor's own Save All so it also marks the tabs clean.
+func save_scripts(p: Dictionary) -> Variant:
+	var scripts: Array = ctx.server.methods["files.unsaved_scripts"].call({})
+	if scripts != p.paths:
+		return ctx.err("The pending script tabs changed; check godot_editor state and retry.")
+	var conflict := ctx.check_scene_save([], {})
+	if ctx.is_err(conflict):
+		return conflict
+	var item := _menu_item("script_editor/save_all", "Alt+Shift+S")
+	if item.is_empty() or not EditorInterface.get_script_editor().is_ancestor_of(item.menu):
+		return ctx.err("Save the script tabs in the editor before closing it.")
+	var menu: PopupMenu = item.menu
+	menu.id_pressed.emit(item.id)
+	return {}
 
 
 func select(p: Dictionary) -> Variant:
@@ -236,6 +281,14 @@ func screen(p: Dictionary) -> Variant:
 		)
 	EditorInterface.set_main_screen_editor(wanted)
 	var now := Common.current_screen()
+	if wanted == "Game" and now != wanted:
+		# An embedded game can live in a floating window instead of the main tab.
+		var main := EditorInterface.get_editor_main_screen()
+		for view in main.find_children("*", "GameView", true, false):
+			var window := view.get_window()
+			if view.is_visible_in_tree() and window != main.get_window() and window.visible:
+				window.grab_focus()
+				return {"screen": wanted, "floating": true, "main_screen": now}
 	if now != wanted:
 		return ctx.err(
 			"The editor stayed on %s; the %s screen may be disabled in this editor." % [now, wanted]
@@ -303,6 +356,8 @@ func rescan(_p: Dictionary) -> Variant:
 		out.imported = imported.slice(0, 20) if imported.size() <= 20 else imported.size()
 	if not refreshed.reloaded.is_empty():
 		out.reloaded = refreshed.reloaded
+	if not refreshed.conflicts.is_empty():
+		out.conflicts = refreshed.conflicts
 	var failed := _failed_imports(fs.get_filesystem())
 	if not failed.is_empty():
 		out.failed_imports = failed.slice(0, 20)
@@ -310,48 +365,38 @@ func rescan(_p: Dictionary) -> Variant:
 
 
 ## Quits the editor the way its window's close button does, after the reply has gone out.
-## Unsaved scenes are refused unless `save` (save them) or `discard` (reload them from disk).
+## The server saves and verifies first. Refuse any edits made since then.
 func quit(p: Dictionary) -> Variant:
 	var dirty := _dirty()
-	var saved: Array = []
-	var others: Array = []
+	var scripts: Array = ctx.server.methods["files.unsaved_scripts"].call({})
+	var resources: Array = ctx.server.methods["resource.unsaved"].call({})
+	var pending := PackedStringArray()
 	if not dirty.is_empty():
-		if bool(p.get("save", false)):
-			others = _edited_by_others(dirty.keys())
-			EditorInterface.save_all_scenes()
-			saved = dirty.keys()
-			var left := await _dirty_after_save()
-			if not left.is_empty():
-				return ctx.err(
-					(
-						"Saving failed for %s; check the Output panel."
-						% ", ".join(PackedStringArray(left.keys()))
-					)
-				)
-		elif bool(p.get("discard", false)):
-			for path: String in dirty:
-				EditorInterface.reload_scene_from_path(path)
-		else:
-			var message := (
-				"Unsaved scenes: %s; pass save: true to save them or discard: true to drop their changes."
-				% ", ".join(PackedStringArray(dirty.keys()))
-			)
-			return ctx.err(message)
+		pending.append("scenes: " + ", ".join(PackedStringArray(dirty.keys())))
+	if not resources.is_empty():
+		pending.append("resources: " + ", ".join(PackedStringArray(resources)))
+	if not scripts.is_empty():
+		pending.append("scripts: " + ", ".join(PackedStringArray(scripts)))
+		return ctx.err("Unsaved %s; save or discard scripts in the editor first." % "; ".join(pending))
+	if not pending.is_empty() and not p.get("discard", false):
+		return ctx.err("Unsaved %s; pass save: true or discard: true." % "; ".join(pending))
+	for path: String in dirty:
+		if not await ctx.reload_tab(path):
+			return ctx.err("Could not discard %s; check the tab in the editor." % path)
+	ctx.server.methods["resource.prepare_quit"].call({})
 	_close_soon.call_deferred()
-	var out := {"quitting": true, "saved": saved}
-	if not others.is_empty():
-		out.others = others
-	return out
+	return {"quitting": true}
 
 
 ## Closes saved scene tabs the agent opened (Godot 4.5+) and returns to the scene that was current
 ## before the agent opened them.
-func _close_opened(paths: Array) -> Array:
+func close_opened(p: Dictionary) -> Array:
+	var paths: Array = p.get("paths", ctx.opened_by_agent.keys())
 	var closed: Array = []
 	if not EditorInterface.has_method("close_scene"):
 		return closed
 	var back := ""
-	# Callers have just saved these scenes; see _dirty_after_save for engines that cannot tell.
+	# Wait for the tab titles to reflect the save.
 	var dirty := await _dirty_after_save()
 	for path: String in paths:
 		if (
@@ -452,11 +497,8 @@ func _close_soon() -> void:
 	_notify_close(tree.root)
 
 
-## Unsaved scenes once a save has settled. Before Godot 4.7 the editor cannot say which scenes are
-## unsaved (files.gd guesses from undo history, which a save does not clear), so a save is trusted.
+## Older editors update the dirty markers in the tab titles on a later frame.
 func _dirty_after_save() -> Dictionary:
-	if not EditorInterface.has_method("get_unsaved_scenes"):
-		return {}
 	var left := _dirty()
 	for i in 30:
 		if left.is_empty():

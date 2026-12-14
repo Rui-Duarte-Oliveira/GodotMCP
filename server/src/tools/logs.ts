@@ -9,7 +9,7 @@ const filters = {
   level: z.enum(["info", "warning", "error"]).optional().describe("Minimum level"),
   pattern: z.string().optional().describe("Regular expression lines must match"),
   since: z.number().optional().describe("Cursor from the previous call: return only newer lines"),
-  limit: z.number().optional().describe("Most lines to return (default 100)"),
+  limit: z.number().int().positive().optional().describe("Maximum entries per page (default 100)"),
 };
 
 export default defineTool({
@@ -19,7 +19,7 @@ export default defineTool({
     "Game output: stdout/stderr, push_error/push_warning with script stack, user:// log files; filter, since-cursor.",
   actions: {
     read: {
-      desc: "Output of a run (default the newest, also after it exited). Without since: the last lines; pass the returned cursor as since to get only new lines.",
+      desc: "Output of a run (default the newest, also after exit). Repeats with different stacks stay separate. Limit counts distinct entries per page. Returns the last lines by default. Pass the cursor as since for new lines.",
       params: { run: z.string().optional(), ...filters },
       example: { level: "warning", since: 42 },
       run: async (a, ctx) => {

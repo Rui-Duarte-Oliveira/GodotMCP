@@ -11,12 +11,15 @@ import type { LspState } from "./lsp/connect.ts";
 import type { ObjectSnapshot } from "./perf/analyze.ts";
 import type { DesktopInput } from "./tools/input.ts";
 import { SafeFiles } from "./project/files.ts";
-import { DiskTimes } from "./project/mtimes.ts";
+import { DiskTimes, sourceChangedSince, sourceTimes } from "./project/mtimes.ts";
 import { Project } from "./project/paths.ts";
 import { touchSidecarOwners } from "./project/uids.ts";
 
 /** The tool call being handled: the client's cancel signal and progress reporting (if it asked). */
 export interface CallScope {
+  usedEditor?: boolean;
+  /** What the agent must know although the call succeeded, added to its result. */
+  warnings: string[];
   signal: AbortSignal;
   progress(done: number, total?: number, message?: string): void;
 }
@@ -62,6 +65,9 @@ export class Ctx {
       () => this.agentName,
     );
     this.session = new Session(this.editor, () => this.config.idle_seconds);
+    this.session.snapshot = () => (this._project ? sourceTimes(this._project) : undefined);
+    this.session.changedSince = (times) =>
+      this._project ? sourceChangedSince(this._project, times).map((abs) => this.project.res(abs)) : [];
     this.runs = new Runs(this.editor);
     this.editor.onEvent = (event, data) => {
       if (event === "paused") this.paused = true;
@@ -69,6 +75,8 @@ export class Ctx {
       this.runs.onEditorEvent(event, data);
     };
     this.editor.onCall = (method) => {
+      const scope = callScope.getStore();
+      if (scope) scope.usedEditor = true;
       if (method !== "session.state") this.session.touch();
     };
     this.editor.onConnect = () => {
@@ -116,16 +124,31 @@ export class Ctx {
   get files(): SafeFiles {
     if (!this._files) {
       const files = new SafeFiles(this.project, this.session);
-      files.beforeWrite = async (resPath) => this.blockDirtyOpenScene(resPath);
-      files.afterWrite = async (paths) => {
-        touchSidecarOwners(this.project, paths);
-        // Each path and, for a sidecar, the file it belongs to (touched above).
-        this.diskTimes.seen(
-          paths
-            .filter((p) => p.startsWith("res://"))
-            .flatMap((p) => [this.project.abs(p), this.project.abs(p.replace(/\.(uid|import)$/, ""))]),
-        );
+      files.beforeWrite = async (resPath) => {
+        await this.blockDirtyOpenScene(resPath);
+        await this.blockUnsavedScript(resPath);
+        if (/\.(tres|res)$/.test(resPath) && (await this.unsavedResources()).includes(resPath))
+          fail(`${resPath} has unsaved resource edits in the editor; save or undo them first.`);
+      };
+      files.afterWrite = async (paths, reverting) => {
+        const written = paths.filter((p) => p.startsWith("res://")).map((p) => this.project.abs(p));
+        files.seen([...written, ...touchSidecarOwners(this.project, paths)]);
         if (!this.editor.connected) return;
+        if (!reverting && paths.includes("res://project.godot")) {
+          const path = "res://project.godot";
+          // The files are written by now, so a failure here must not make the call look failed.
+          await files
+            .viaEditor([path], () => this.editor.call("files.changed", { paths, save_project: true }))
+            .catch((error: Error) => {
+              log(`files.changed: ${error.message}`);
+              callScope
+                .getStore()
+                ?.warnings.push(
+                  `project.godot was written, but the editor still has the old settings and may save them over it; call godot_editor {action: "restart"}. (${error.message})`,
+                );
+            });
+          return;
+        }
         // The files are written either way; the editor also notices them when it next scans.
         await this.editor
           .call("files.changed", { paths })
@@ -136,7 +159,12 @@ export class Ctx {
           await this.editor.call("files.settle").catch((error: Error) => log(`files.settle: ${error.message}`));
       };
       files.unsavedScenes = () => this.unsavedScenes();
-      files.seen = (absPaths) => this.diskTimes.seen(absPaths);
+      files.unsavedScripts = () => this.unsavedScripts();
+      files.unsavedResources = () => this.unsavedResources();
+      files.seen = (absPaths) => {
+        this.diskTimes.seen(absPaths);
+        for (const abs of absPaths) this.session.known.add(this.project.res(abs));
+      };
       this._files = files;
     }
     return this._files;
@@ -157,9 +185,27 @@ export class Ctx {
     }
   }
 
+  /** A script with unsaved changes in the script editor would overwrite a server write when saved there. */
+  private async blockUnsavedScript(resPath: string): Promise<void> {
+    if (resPath.endsWith(".gd") && (await this.unsavedScripts()).includes(resPath)) {
+      fail(
+        `${resPath} has unsaved changes in the script editor, which would overwrite this write when saved; ask the developer to save or discard them, then retry.`,
+      );
+    }
+  }
+
+  async unsavedResources(): Promise<string[]> {
+    return this.editor.running ? this.editor.call<string[]>("resource.unsaved") : [];
+  }
+
+  private async unsavedScripts(): Promise<string[]> {
+    if (!this.editor.running) return [];
+    return this.editor.call<string[]>("files.unsaved_scripts");
+  }
+
   /** Open scenes with unsaved changes (none without an editor). */
   async unsavedScenes(): Promise<string[]> {
-    if (!this.editor.connected) return [];
+    if (!this.editor.running) return [];
     const open = await this.editor.call<Array<{ path: string; dirty: boolean }>>("editor.open_scenes");
     return open.filter((s) => s.dirty).map((s) => s.path);
   }

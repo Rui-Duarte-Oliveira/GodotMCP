@@ -1,9 +1,11 @@
-import type { ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
+import { stripAnsi } from "../godot-text.ts";
+import type { spawnTracked } from "../procs.ts";
 import { regex } from "./launch.ts";
+import { groupRepeats } from "./repeats.ts";
 import type { LogLine, Run } from "./runs.ts";
 
 const HEADER = /^(?:(SCRIPT |USER )?(ERROR|WARNING)):\s?(.*)$/;
@@ -11,19 +13,19 @@ const HEADER = /^(?:(SCRIPT |USER )?(ERROR|WARNING)):\s?(.*)$/;
 const DETAIL = /^\s+(?:at:\s*(.*)|GDScript backtrace.*|\[\d+\]\s*(.*))$/;
 
 /** Splits a process's stdout/stderr into lines; Godot's ERROR/WARNING blocks become one entry with a stack. */
-export function attachOutput(ctx: Ctx, run: Run, child: ChildProcess): void {
+export function attachOutput(ctx: Ctx, run: Run, child: ReturnType<typeof spawnTracked>): void {
   for (const [name, stream] of [
     ["out", child.stdout],
     ["err", child.stderr],
   ] as const) {
     let buffer = "";
     let open: LogLine | undefined;
-    stream?.on("data", (data: Buffer) => {
-      buffer += data.toString();
+    const consume = (data: string) => {
+      buffer += data;
       const parts = buffer.split("\n");
       buffer = parts.pop() ?? "";
       for (const raw of parts) {
-        const text = raw.replace(/\r$/, "").replace(/\x1b\[[0-9;]*m/g, "");
+        const text = stripAnsi(raw.replace(/\r$/, ""));
         const detail = open ? DETAIL.exec(text) : null;
         if (open && detail) {
           const frame = detail[2] ?? detail[1];
@@ -46,6 +48,10 @@ export function attachOutput(ctx: Ctx, run: Run, child: ChildProcess): void {
         if (run.nextLine === 1 && /^Godot Engine v\d/.test(text)) continue;
         ctx.runs.push(run, { stream: name, level: name === "err" ? "error" : "info", text });
       }
+    };
+    stream?.setEncoding("utf8").on("data", consume);
+    child.outputDone.then(() => {
+      if (buffer) consume("\n");
     });
   }
 }
@@ -59,7 +65,10 @@ export interface ReadOptions {
 
 const LEVELS = { info: 0, warning: 1, error: 2 } as const;
 
-/** Lines of a run's output: after `since`, or the last `limit` lines. Errors keep their stack. */
+/**
+ * Lines of a run's output: after `since`, or the last `limit` distinct entries. Errors keep their stack.
+ * Identical lines in the page fold into one entry with count and per_second.
+ */
 export function readRunLines(run: Run, opts: ReadOptions): Record<string, unknown> {
   const re = opts.pattern ? regex(opts.pattern) : undefined;
   const min = LEVELS[opts.level ?? "info"];
@@ -67,19 +76,38 @@ export function readRunLines(run: Run, opts: ReadOptions): Record<string, unknow
     (l) =>
       (opts.since === undefined || l.n > opts.since) && LEVELS[l.level ?? "info"] >= min && (!re || re.test(l.text)),
   );
-  const page = opts.since === undefined ? matches.slice(-opts.limit) : matches.slice(0, opts.limit);
+  // Keep each page contiguous for the cursor, counting distinct entries toward the limit.
+  const seen = new Set<string>();
+  const tail = opts.since === undefined;
+  let count = 0;
+  for (const line of tail ? matches.toReversed() : matches) {
+    seen.add(JSON.stringify([line.level, line.text, line.stack]));
+    if (seen.size > opts.limit) break;
+    count++;
+  }
+  const page = tail ? matches.slice(matches.length - count) : matches.slice(0, count);
   const more = opts.since !== undefined && matches.length > page.length;
   const cursor = more ? page.at(-1)!.n : run.nextLine - 1;
   const out: Record<string, unknown> = {
-    lines: page.map((l) =>
-      l.level === "error" || l.level === "warning"
-        ? { [l.level]: l.text, ...(l.stack ? { stack: l.stack } : {}) }
-        : l.text,
+    lines: groupRepeats(
+      page.map((l) => ({
+        value:
+          l.level === "error" || l.level === "warning"
+            ? { [l.level]: l.text, ...(l.stack ? { stack: l.stack } : {}) }
+            : l.text,
+        t: l.t,
+      })),
     ),
     cursor,
   };
-  if (more) out.more = true;
-  if (opts.since === undefined && matches.length > page.length) out.skipped = matches.length - page.length;
+  if (more) {
+    out.more = true;
+    out.note = "Counts cover this page. Pass cursor as since for the next page.";
+  }
+  if (tail && matches.length > page.length) {
+    out.skipped = matches.length - page.length;
+    out.note = "Skipped older lines. Counts cover this page.";
+  }
   if (run.exitCode !== undefined) out.exited = run.exitCode;
   return out;
 }

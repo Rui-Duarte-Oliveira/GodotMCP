@@ -37,7 +37,17 @@ func schedule(releases: Dictionary[String, InputEvent], seconds: float, token: S
 	hold.token = token
 	for id in releases:
 		_timed[id] = hold
-	rt.get_tree().create_timer(seconds, true, false, true).timeout.connect(_finish.bind(hold))
+	# A SceneTreeTimer can count time from the frame before the hold began.
+	var deadline := Time.get_ticks_usec() + ceili(seconds * 1_000_000.0)
+	await rt.get_tree().create_timer(seconds, true, false, true).timeout
+	while Time.get_ticks_usec() < deadline:
+		await rt.get_tree().process_frame
+	var completed := hold.token
+	hold.token = ""
+	_release(hold)
+	if not completed.is_empty():
+		await rt.get_tree().process_frame
+		rt.emit_event("input.hold_finished", {"token": completed, "released": true})
 
 
 func cancel(token: String) -> void:
@@ -48,15 +58,6 @@ func cancel(token: String) -> void:
 			_interrupt(hold)
 			_release(hold)
 			return
-
-
-func _finish(hold: TimedHold) -> void:
-	var token := hold.token
-	hold.token = ""
-	_release(hold)
-	if not token.is_empty():
-		await rt.get_tree().process_frame
-		rt.emit_event("input.hold_finished", {"token": token, "released": true})
 
 
 func _interrupt(hold: TimedHold) -> void:

@@ -101,11 +101,8 @@ static func _gdscript_evaluator(
 ) -> Variant:
 	var tree := rt.get_tree()
 	var log := Snippet.logger()
-	var compiled: Dictionary = Snippet._compile_snippet(
-		"return (%s)\n%s" % [expression, SCENE_HELPERS],
-		{"tree": tree, "scene": tree.current_scene, "root": tree.root},
-		Snippet.GAME_TYPES,
-		log
+	var compiled: Dictionary = Snippet.compile(
+		"return (%s)\n%s" % [expression, SCENE_HELPERS], Snippet.GAME_TYPES
 	)
 	if compiled.has("_error"):
 		return rt.err(
@@ -153,8 +150,9 @@ func tree(p: Dictionary) -> Variant:
 	if typeof(start) == TYPE_DICTIONARY:
 		return start
 	var type_filter := str(p.get("type", ""))
-	# A search (pattern or type) looks at the whole tree unless a depth is given.
-	var searching := not type_filter.is_empty() or not str(p.get("pattern", "")).is_empty()
+	var group := str(p.get("group", ""))
+	# A search (pattern, type or group) looks at the whole tree unless a depth is given.
+	var searching := not (type_filter + group + str(p.get("pattern", ""))).is_empty()
 	var max_depth := int(p.get("depth", 1 << 30 if searching else 4))
 	var name_re: RegEx = null
 	if not str(p.get("pattern", "")).is_empty():
@@ -171,7 +169,7 @@ func tree(p: Dictionary) -> Variant:
 		var item: Array = stack.pop_back()
 		var n: Node = item[0]
 		var depth: int = item[1]
-		var ok := matches_type(n, type_filter)
+		var ok := matches_type(n, type_filter) and (group.is_empty() or n.is_in_group(group))
 		if ok and name_re != null:
 			ok = name_re.search(String(n.name)) != null
 		if ok:

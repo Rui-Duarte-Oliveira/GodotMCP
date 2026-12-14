@@ -14,15 +14,16 @@ either `godot-mcp-<version>-linux-x64.tar.gz` or
 folder of your own:
 
 ```bash
-mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.1.1-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
+mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.2.0-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
 ```
 
 ```powershell
-Expand-Archive godot-mcp-3.1.1-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
+Expand-Archive godot-mcp-3.2.0-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
 ```
 
-The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `LICENSE`,
-`THIRD_PARTY_NOTICES.md` and `agent-skill/`. Check it with `<godot-mcp> --version`.
+The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `INSTALL.md` (a short version of
+this guide), `LICENSE`, `THIRD_PARTY_NOTICES.md` and `agent-skill/`. Check it with
+`<godot-mcp> --version`; `<godot-mcp> --help` lists its commands.
 
 The program carries its addon and the Godot manual and unpacks them into your cache folder
 (`~/.cache/godot-mcp/`, on Windows `%LOCALAPPDATA%\godot-mcp\`) the first time they are needed.
@@ -41,8 +42,12 @@ the first time: choose **More info → Run anyway**. Antivirus may also scan the
 
 This copies `addons/godot_mcp/` into the project and enables it (editor plugin plus the
 `McpRuntime` autoload, which does nothing in release exports). If the editor is open, restart it
-or enable **Godot MCP** under Project Settings › Plugins. Run the command again after updating
-`godot-mcp`.
+or enable **Godot MCP** under Project Settings › Plugins.
+
+At startup, `godot-mcp` replaces an installed addon that differs from its bundled copy,
+including local edits. It saves the old copy under `.godot/mcp/addon-<old version>/`,
+adding `-2`, `-3` and so on for later backups. Restart the editor to load the update.
+Run `install` to update immediately. Automatic updates skip projects without the addon.
 
 You can commit the addon to your own project. Include the [license](../LICENSE) if you
 share it. Get a written agreement before installing it for a company or client, even
@@ -156,7 +161,7 @@ process, so the server could not match its pid to the editor.
 | `run_args` | `[]` | Arguments passed to every game run (after `--`) |
 | `idle_seconds` | `120` | The agent's session ends after this many seconds without calls |
 | `allow_exec` | `true` | Allow `godot_exec` (every run is logged to `.godot/mcp/exec.log`) |
-| `toolsets` | `["all"]` | Trim the tool list, e.g. `["core", "scene", "game"]` |
+| `toolsets` | `["all"]` | Trim the tool list, e.g. `["core", "scene", "game"]`, or `["code"]` for coding work (core, script, scene, resources, tests, runs and logs) |
 | `export_dir` | `build` | Where exports go |
 
 Environment variables: `GODOT_BIN`, `GODOT_PROJECT`, `GODOT_MCP_IDLE_SECONDS`,
@@ -184,8 +189,8 @@ Environment variables: `GODOT_BIN`, `GODOT_PROJECT`, `GODOT_MCP_IDLE_SECONDS`,
 
 - **"No Godot editor is running for this project"**: open the project in Godot, or let the
   agent call `godot_editor {action: "start"}`.
-- **"The editor plugin has no method …"**: the addon in the project is older than the server;
-  run `<godot-mcp> install <project>` again and restart the editor.
+- **"The editor plugin has no method …"**: the editor still runs an older addon; restart it
+  (the server updates the project's copy when it starts, or run `<godot-mcp> install <project>`).
 - **"Could not unpack godot-mcp's files into …"**: the cache folder is not writable or the disk is
   full. Free space, or point `XDG_CACHE_HOME` (Windows: `LOCALAPPDATA`) at a writable folder.
 - **"project.godot has no McpRuntime autoload"** (or `godot_status` shows `plugin: false` or

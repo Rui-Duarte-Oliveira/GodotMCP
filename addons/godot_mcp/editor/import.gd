@@ -13,16 +13,30 @@ func methods() -> Dictionary:
 
 func reimport(p: Dictionary) -> Variant:
 	var fs := EditorInterface.get_resource_filesystem()
+	await _idle(fs)
+	var errors: Callable = ctx.server.methods["editor.errors"]
+	var before: Dictionary = errors.call({"limit": 1})
+	var completed: Array[String] = []
+	var collect := func(files: PackedStringArray) -> void: completed.append_array(files)
+	fs.resources_reimported.connect(collect)
+	# The scan finds new files and imports those that have an importer, which get a .import file.
+	for path: String in p.paths:
+		if not FileAccess.file_exists(path + ".import"):
+			var result: Dictionary = await ctx.server.methods["editor.rescan"].call({})
+			if ctx.is_err(result):
+				fs.resources_reimported.disconnect(collect)
+				return result
+			break
 	var paths := PackedStringArray()
-	for path in p.get("paths", []):
-		var res := ctx.normalize_path(str(path))
-		if not FileAccess.file_exists(res + ".import"):
-			return ctx.err("%s has no .import file." % res)
-		paths.append(res)
-	await _idle(fs)
-	fs.reimport_files(paths)
-	await _idle(fs)
-	return {"reimported": Array(paths)}
+	for path: String in p.paths:
+		if FileAccess.file_exists(path + ".import") and not completed.has(path):
+			paths.append(path)
+	if not paths.is_empty():
+		fs.reimport_files(paths)
+		await _idle(fs)
+	fs.resources_reimported.disconnect(collect)
+	var after: Dictionary = errors.call({"since": before.get("cursor", 0), "limit": 200})
+	return {"completed": completed, "errors": after.get("lines", [])}
 
 
 func _idle(fs: EditorFileSystem) -> void:

@@ -140,7 +140,13 @@ function game(method: string, realRun?: (args: Args, ctx: Ctx) => Promise<unknow
     if (waitForRelease && params.seconds > 100) {
       fail("wait keeps the call open for the whole hold; use seconds up to 100, or leave wait out.");
     }
-    if (args.real && realRun) return { ...((await realRun(args, ctx)) as object), real: true };
+    if (args.real && realRun) {
+      const target = ctx.runs.get(runId);
+      if (blocked(ctx).has(target.id))
+        fail("Real input is blocked for this game; omit real or call godot_input block with on: false.");
+      if (target.background) fail("A background run cannot take desktop input; omit real: true.");
+      return { ...((await realRun(args, ctx)) as object), real: true };
+    }
     if (waitForRelease) return ctx.runs.holdInput(runId, params, params.seconds, callScope.getStore()?.signal);
     return ctx.runs.call(runId, method, params);
   };
@@ -171,11 +177,11 @@ export default defineTool({
         const [pid, at] = await realPoint(ctx, args);
         const double = args.state === "double";
         await desktop(ctx).mouse(pid, at, args.button ?? "left", double ? "tap" : (args.state ?? "tap"), double);
-        return { [args.state === "move" ? "moved" : "clicked"]: at, button: args.button ?? "left" };
+        return args.state === "move" ? { moved: at } : { clicked: at, button: args.button ?? "left" };
       }),
     },
     action: {
-      desc: "Press, release or tap an InputMap action by name; seconds holds it that long (released by the game, even if this server goes away). The session's end releases what is still held.",
+      desc: "Press, release or tap an InputMap action. pressed shows the final state (false after a tap). seconds holds it that long, then the game releases it even if the server goes away. Session end releases held actions.",
       params: {
         run,
         name: z.string().describe("InputMap action, e.g. play"),
@@ -188,7 +194,7 @@ export default defineTool({
       run: game("input.action"),
     },
     key: {
-      desc: "Press, release or tap a key or combo by Godot key name; seconds holds it that long.",
+      desc: "Press, release or tap a key or combo by Godot key name; seconds holds it that long with in-engine input only (omit real).",
       params: { run, key: z.string().describe('"Space", "Enter", "A", "F5", "Ctrl+S"'), state, seconds, wait, real },
       example: { key: "Ctrl+S" },
       run: game("input.key", async (args, ctx) => {
@@ -271,10 +277,15 @@ export default defineTool({
       }),
     },
     find: {
-      desc: "List visible Controls whose shown text equals (else contains) `text`, with node path, type and screen rect.",
-      params: { run, text: z.string() },
+      desc: "List on-screen Controls, including icon-only and disabled buttons. Optionally filter by shown text.",
+      params: {
+        run,
+        text: z.string().min(1).optional(),
+        offset: z.number().int().nonnegative().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
       example: { text: "Play" },
-      run: (args, ctx) => ctx.runs.call(args.run, "input.find", { text: args.text }),
+      run: ({ run, ...args }, ctx) => ctx.runs.call(run, "input.find", args),
     },
     record: {
       desc: "Record the input the game window receives (real or injected) for `seconds`, or until stop; saved as .godot/mcp/out/<name>.json.",
@@ -313,7 +324,7 @@ export default defineTool({
       },
     },
     block: {
-      desc: "Keep the developer's real keys, mouse and gamepad out of the game (on: true, default): out of its nodes, and released at once in polled Input (is_action_pressed, is_key_pressed). A blocked press still counts for is_action_just_pressed/just_released for one frame, and the pointer position follows the real mouse. on: false lets it in again; so does the session's end. Captures note real input that got through.",
+      desc: "Keep all desktop input (including real: true) out of the game (on: true, default): out of its nodes, and released at once in polled Input (is_action_pressed, is_key_pressed). A blocked press still counts for is_action_just_pressed/just_released for one frame, and the pointer position follows the real mouse. on: false lets it in again; so does the session's end. Captures note real input that got through.",
       params: { run, on: z.boolean().optional() },
       run: async (args, ctx) => {
         const runId = ctx.runs.get(args.run).id;

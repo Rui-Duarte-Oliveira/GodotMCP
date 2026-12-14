@@ -7,6 +7,19 @@ export default defineTool({
   toolset: "content",
   summary: "Physics bodies, collision shapes, collision layers/masks by name, navigation regions and agents (2D/3D).",
   actions: {
+    path: {
+      desc: "Query a running game's 2D or 3D navigation map. Reports length and whether both endpoints are reached within tolerance, including partial routes.",
+      params: {
+        run: z.string().optional(),
+        from: z.string(),
+        to: z.string(),
+        mask: z.number().int().min(1).max(4294967295).optional().describe("Navigation layers bitmask, default 1"),
+        tolerance: z.number().nonnegative().optional().describe("Endpoint tolerance in world units, default 0.1"),
+        limit: z.number().int().min(0).max(100).optional(),
+      },
+      example: { from: "Vector2(12, 12)", to: "Vector2(80, 90)" },
+      run: ({ run, ...p }, ctx) => ctx.runs.call(run, "physics.path", p),
+    },
     get: {
       desc: "Non-default properties of a body, area, shape or navigation node, with its shapes.",
       params: { scene, node },

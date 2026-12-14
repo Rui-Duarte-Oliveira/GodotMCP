@@ -28,13 +28,38 @@ function snapshots(ctx: Ctx, runId: string): Map<string, ObjectSnapshot> {
   return mine;
 }
 
+const code = z
+  .string()
+  .optional()
+  .describe("Game snippet (as godot_exec) run once in the first sampled frame, to measure the hitch it causes");
+
+function checkSnippet(ctx: Ctx, runId: string | undefined, snippet: string | undefined): void {
+  if (snippet === undefined) return;
+  ctx.assertNotPaused();
+  if (!ctx.config.allow_exec) fail("code runs through godot_exec, which allow_exec: false in godot-mcp.json disables.");
+  ctx.appendLog("exec.log", `--- ${new Date().toISOString()} perf ${ctx.runs.get(runId).id}\n${snippet}\n`);
+}
+
 async function sample(
   ctx: Ctx,
   runId: string | undefined,
-  params: { seconds?: number; frames?: number },
-): Promise<Frames> {
-  const wait = (params.seconds ?? 0) * 1000 + 60000;
-  return (await ctx.runs.call(runId, "perf.frames", params, wait)) as Frames;
+  params: { seconds?: number; frames?: number; code?: string },
+): Promise<Frames & { exec?: Record<string, unknown> }> {
+  const wait = (params.seconds ?? 0) * 1000 + (params.code !== undefined ? 90000 : 60000);
+  const f = (await ctx.runs.call(runId, "perf.frames", params, wait)) as Frames & {
+    exec?: Record<string, unknown>;
+    _error?: string;
+  };
+  if (f._error) fail(f._error);
+  if (typeof f.exec?._error === "string") fail(f.exec._error);
+  return f;
+}
+
+/** What the snippet returned, printed and raised, when it says anything. */
+function execPart(f: { exec?: Record<string, unknown> }): Record<string, unknown> {
+  if (!f.exec) return {};
+  const { note: _note, ...rest } = f.exec;
+  return rest.value === null && Object.keys(rest).length === 1 ? {} : { exec: rest };
 }
 
 export default defineTool({
@@ -44,10 +69,15 @@ export default defineTool({
     "Performance of a running game: monitors, frame-time profile, object snapshots and leak diff, frame spikes, shader stutter.",
   actions: {
     monitors: {
-      desc: 'Performance monitors: a compact summary (draw calls, primitives and objects also split by pass: visible, shadow, canvas), or `names` (summary names, "time_fps", "custom:<name>", "all"). frames: N gives min/avg/max over N frames (one frame can catch a shadow redraw); settle skips frames first (after a camera move).',
+      desc: "Monitor summary with draw calls, primitives and objects by pass. process_max_ms (includes rendering) and physics_max_ms are peaks from Godot’s last one-second interval. Use profile for per-frame timing. frames gives min/avg/max over N samples after settle frames.",
       params: {
         run,
-        names: z.array(z.string()).optional(),
+        names: z
+          .array(z.string())
+          .optional()
+          .describe(
+            'Summary names, raw Godot monitors (time_fps in fps, time_process and time_physics_process in seconds, memory in bytes), "custom:<name>" or "all"',
+          ),
         frames: z
           .number()
           .int()
@@ -77,15 +107,20 @@ export default defineTool({
       },
     },
     profile: {
-      desc: "Frame time over N frames split into process (scripts, nodes) and render (draw, pipeline compiles); games run from the editor also get the costliest script functions.",
+      desc: "Frame time over N frames (or seconds) split into process (scripts, nodes) and render (draw, pipeline compiles); games run from the editor also get the costliest script functions. code: a snippet run in the first frame.",
       params: {
         run,
+        code,
         frames: z.number().int().min(1).max(5000).optional().describe("Default 120"),
+        seconds,
         limit: z.number().int().min(1).max(100).optional().describe("Functions listed (default 15)"),
       },
-      run: async ({ run: id, frames, limit }, ctx) => {
+      run: async ({ run: id, frames, seconds: secs, limit, code: snippet }, ctx) => {
+        if (frames !== undefined && secs !== undefined) fail("Pass frames or seconds, not both.");
+        checkSnippet(ctx, id, snippet);
         const target = ctx.runs.get(id);
-        const n = frames ?? 120;
+        // The editor's profiler counts frames; about 60 a second when a time is asked for.
+        const n = frames ?? (secs !== undefined ? Math.max(1, Math.round(secs * 60)) : 120);
         const scripts =
           target.kind === "editor"
             ? ctx.editor.call<{ frames: number; functions: unknown[] }>(
@@ -94,10 +129,14 @@ export default defineTool({
                 n * 100 + 30000,
               )
             : undefined;
-        const [f, s] = await Promise.all([sample(ctx, target.id, { frames: n }), scripts]);
+        const [f, s] = await Promise.all([
+          sample(ctx, target.id, { ...(secs !== undefined ? { seconds: secs } : { frames: n }), code: snippet }),
+          scripts,
+        ]);
         return {
           run: target.id,
           ...frameStats(f),
+          ...execPart(f),
           ...(s
             ? { functions: s.functions }
             : { note: "Script function costs need a game started from the editor (godot_run mode: editor)." }),
@@ -140,15 +179,17 @@ export default defineTool({
       },
     },
     spikes: {
-      desc: "Sample every frame for N seconds and list frames slower than the threshold with their time offset.",
+      desc: "Sample every frame for N seconds and list frames slower than the threshold with their time offset. code: a snippet run in the first frame; verbose: every frame time.",
       params: {
         run,
+        code,
         seconds,
         threshold_ms: threshold,
         limit: z.number().int().min(1).max(200).optional().describe("Spikes listed (default 20, the worst)"),
       },
-      run: async ({ run: id, seconds: s, threshold_ms, limit }, ctx) => {
-        const f = await sample(ctx, id, { seconds: s ?? 5 });
+      run: async ({ run: id, seconds: s, threshold_ms, limit, code: snippet, verbose }, ctx) => {
+        checkSnippet(ctx, id, snippet);
+        const f = await sample(ctx, id, { seconds: s ?? 5, code: snippet });
         const { threshold_ms: used, spikes } = findSpikes(f, threshold_ms);
         const worst = [...spikes]
           .sort((a, b) => b.frame_ms - a.frame_ms)
@@ -163,6 +204,8 @@ export default defineTool({
           threshold_ms: used,
           count: spikes.length,
           spikes: worst,
+          ...execPart(f),
+          ...(verbose ? { frame_times: f.frame_ms } : {}),
         };
       },
     },

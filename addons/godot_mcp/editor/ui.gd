@@ -264,7 +264,11 @@ func audit(p: Dictionary) -> Variant:
 		return t[0]
 	var root: Node = t[0]
 	var under: Node = t[1]
-	var parts := str(p.get("size", "")).to_lower().split("x")
+	var size := "%dx%d" % [
+		ProjectSettings.get_setting("display/window/size/viewport_width", 1152),
+		ProjectSettings.get_setting("display/window/size/viewport_height", 648),
+	]
+	var parts := str(p.get("size", size)).to_lower().split("x")
 	if (
 		parts.size() != 2
 		or not parts[0].is_valid_int()
@@ -280,10 +284,15 @@ func audit(p: Dictionary) -> Variant:
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	var copy: Node = (root as Node).duplicate()
 	viewport.add_child(copy)
-	ctx.plugin.add_child(viewport)
+	# In the plugin's branch the copy inherits the editor theme, which changes minimum sizes.
+	root.add_child(viewport, false, Node.INTERNAL_MODE_BACK)
 	var tree := ctx.plugin.get_tree()
 	for i in 3:
 		await tree.process_frame
+	if not is_instance_valid(copy) or not is_instance_valid(under):
+		if is_instance_valid(viewport):
+			viewport.queue_free()
+		return ctx.err("The scene changed during layout; open it again and retry the audit.")
 	var start: Node = copy if under == root else copy.get_node_or_null(root.get_path_to(under))
 	var screen := Rect2(Vector2.ZERO, layout)
 	var offscreen: Array = []

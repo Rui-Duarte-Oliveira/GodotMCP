@@ -1,15 +1,41 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { Socket } from "node:net";
 
 /** Children this server started. Only these are ever killed, and all of them are stopped on exit. */
 const children = new Set<ChildProcess>();
 
 /** Spawns with an argument array (never a shell) and tracks the child. */
-export function spawnTracked(bin: string, args: string[], options: SpawnOptions = {}): ChildProcess {
+export function spawnTracked(bin: string, args: string[], options: SpawnOptions = {}) {
   const child = spawn(bin, args, { ...options, shell: false });
   children.add(child);
-  child.on("exit", () => children.delete(child));
+  child.once("exit", () => children.delete(child));
   child.on("error", () => children.delete(child));
-  return child;
+  return Object.assign(child, { outputDone: outputDone(child) });
+}
+
+/** Output can arrive after exit. A program left running may have inherited the pipes, so
+ * finish collecting after a second but keep draining them to avoid breaking its next write. */
+function outputDone(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => {
+    let timer: NodeJS.Timeout | undefined;
+    const finish = () => {
+      clearTimeout(timer);
+      child.off("close", finish);
+      resolve();
+    };
+    child.once("close", finish);
+    child.once("exit", () => {
+      timer = setTimeout(() => {
+        for (const pipe of [child.stdout, child.stderr]) {
+          if (!pipe || pipe.destroyed) continue;
+          pipe.removeAllListeners("data");
+          pipe.resume();
+          if (pipe instanceof Socket) pipe.unref();
+        }
+        finish();
+      }, 1000);
+    });
+  });
 }
 
 /** Stops a tracked child: SIGTERM, then SIGKILL after a grace period (on Windows both end it at once). */
@@ -56,19 +82,27 @@ export function runToEnd(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    child.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
-    child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
+    child.stdout?.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+    child.stderr?.setEncoding("utf8").on("data", (d: string) => (stderr += d));
     const timer = options.timeoutMs
       ? setTimeout(() => {
           timedOut = true;
           child.kill("SIGKILL");
         }, options.timeoutMs)
       : undefined;
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      if (timer) clearTimeout(timer);
+    child.once("exit", () => clearTimeout(timer));
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.outputDone.then(() => {
       // Godot's output on Windows ends lines with \r\n; every parser here splits on \n.
-      resolve({ code, stdout: stdout.replaceAll("\r\n", "\n"), stderr: stderr.replaceAll("\r\n", "\n"), timedOut });
+      resolve({
+        code: child.exitCode,
+        stdout: stdout.replaceAll("\r\n", "\n"),
+        stderr: stderr.replaceAll("\r\n", "\n"),
+        timedOut,
+      });
     });
   });
 }

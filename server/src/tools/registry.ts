@@ -75,6 +75,11 @@ export const commonParams: Record<string, z.ZodType> = {
  */
 let editsDone: Promise<unknown> = Promise.resolve();
 
+/** Parameters agents pass to the wrong tool, and where they belong. */
+const ELSEWHERE: Record<string, string> = {
+  "godot_game get expression": 'use godot_exec {target: "game"} for expressions',
+};
+
 function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
   const next = editsDone.then(run);
   editsDone = next.catch(() => undefined);
@@ -135,14 +140,15 @@ function parseArgs(
     }
   }
   // Unknown names first: a wrong name (path for scene) is the likelier mistake than a bad value.
-  const known = new Set([...Object.keys(commonParams), ...Object.keys(action.params ?? {})]);
+  const known = new Set([...Object.keys(commonParams), ...Object.keys(params)]);
   const unknown = Object.keys(rest).filter((k) => !known.has(k) && rest[k] !== undefined);
   if (unknown.length) {
+    const elsewhere = unknown.map((k) => ELSEWHERE[`${tool.name} ${actionName} ${k}`]).find(Boolean);
     throw new ToolError(
-      `${tool.name} ${actionName} does not take ${unknown.map((k) => `"${k}"`).join(", ")}; it takes ${Object.keys(action.params ?? {}).join(", ") || "no parameters"} (godot_help {tool: "${tool.name}", action: "${actionName}"} explains them).`,
+      `${tool.name} ${actionName} does not take ${unknown.map((k) => `"${k}"`).join(", ")}; it takes ${Object.keys(params).join(", ") || "no parameters"} ${elsewhere ? `(${elsewhere})` : `(godot_help {tool: "${tool.name}", action: "${actionName}"} explains them)`}.`,
     );
   }
-  const schema = z.object({ ...commonParams, ...(action.params ?? {}) });
+  const schema = z.object({ ...commonParams, ...params });
   const parsed = schema.safeParse(rest);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

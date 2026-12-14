@@ -175,8 +175,25 @@ export async function references(ctx: Ctx, spot: Spot, limit = 100): Promise<unk
   const locations = asLocations(
     await client.request("textDocument/references", { ...params, context: { includeDeclaration: true } }),
   );
-  const refs = locations.map((l) => where(ctx, l));
+  const masks = new Map<string, string[]>();
+  const refs = locations
+    .filter(({ uri, range }) => {
+      let lines = masks.get(uri);
+      if (!lines) {
+        const path = ctx.project.res(fileURLToPath(uri));
+        lines = codeMask(readFileSync(ctx.project.abs(path), "utf8")).split("\n");
+        masks.set(uri, lines);
+      }
+      return inCode(lines, range);
+    })
+    .map((l) => where(ctx, l));
   return { count: refs.length, refs: refs.slice(0, limit) };
+}
+
+/** Godot can include the identifier in comments and even inside diagnostic strings. */
+function inCode(lines: string[], range: Range): boolean {
+  const { line, character } = range.start;
+  return /[^\s'"]/.test(lines[line]?.[character] ?? "");
 }
 
 export async function rename(ctx: Ctx, spot: Spot, newName: string, apply: boolean): Promise<unknown> {
@@ -189,16 +206,20 @@ export async function rename(ctx: Ctx, spot: Spot, newName: string, apply: boole
   const changes: Record<string, Array<{ range: Range; newText: string }>> = { ...(result?.changes ?? {}) };
   for (const dc of result?.documentChanges ?? []) changes[dc.textDocument.uri] = dc.edits;
   const uris = Object.keys(changes);
-  if (!uris.length) fail(`Nothing to rename at ${spot.path}:${spot.line}; point at a name declared in GDScript.`);
   const edits: Record<string, Array<{ line: number; column: number }>> = {};
   const files: Array<{ path: string; content: string }> = [];
   for (const uri of uris) {
     const abs = fileURLToPath(uri);
     const res = ctx.project.res(abs);
-    const list = changes[uri]!;
+    const text = apply ? ctx.files.readForEdit(res) : readFileSync(ctx.project.abs(res), "utf8");
+    const lines = codeMask(text).split("\n");
+    const list = changes[uri]!.filter((e) => inCode(lines, e.range));
+    if (!list.length) continue;
     edits[res] = list.map((e) => ({ line: e.range.start.line + 1, column: e.range.start.character + 1 }));
-    if (apply) files.push({ path: res, content: applyEdits(ctx.files.read(res), list) });
+    if (apply) files.push({ path: res, content: applyEdits(text, list) });
   }
+  if (!Object.keys(edits).length)
+    fail(`Nothing to rename at ${spot.path}:${spot.line}; point at a name declared in GDScript.`);
   if (!apply) return { name: newName, edits, applied: false };
   await ctx.files.writeMany(files);
   await syncFiles(

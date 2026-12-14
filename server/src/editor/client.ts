@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { fail, ToolError } from "../errors.ts";
+import { parseGodotJson } from "../godot-text.ts";
 import type { Project } from "../project/paths.ts";
 import { alive, crashNote, describeExit, logTail } from "./exits.ts";
 
@@ -33,7 +34,7 @@ export interface PingReply {
   scanning: boolean;
   running?: string;
   running_ms?: number;
-  dialogs?: string[];
+  dialogs?: Array<{ title: string; items?: string[]; text?: string } | string>;
 }
 
 type Pending = {
@@ -79,6 +80,11 @@ export class EditorClient {
 
   get connected(): boolean {
     return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** File edits can be the first call of a new client, before the lazy connection opens. */
+  get running(): boolean {
+    return this.connected || !!this.readInfo();
   }
 
   /** Reads editor.json if the editor that wrote it is still alive. */
@@ -131,31 +137,26 @@ export class EditorClient {
         `No Godot editor is running for this project${last ? ` (${last})` : ""}; open it, or call godot_editor {action: "start"}.`,
       );
     }
-    const ws = new WebSocket(`ws://127.0.0.1:${info.port}`, { maxPayload: 256 * 1024 * 1024 });
+    // A frozen editor's port still accepts connections; without a timeout this would wait forever.
+    const ws = new WebSocket(`ws://127.0.0.1:${info.port}`, {
+      maxPayload: 256 * 1024 * 1024,
+      handshakeTimeout: 10000,
+    });
     await new Promise<void>((resolve, reject) => {
       ws.once("open", () => resolve());
       ws.once("error", (e) =>
         reject(
           new ToolError(
-            `Could not reach the editor on port ${info.port} (${e.message}); is the godot_mcp plugin enabled?`,
+            `Could not reach the editor on port ${info.port} (${e.message}); check that it is not frozen and that the godot_mcp plugin is enabled.`,
           ),
         ),
       );
     });
     ws.on("message", (data) => this.receive(String(data)));
     ws.on("close", () => {
-      const pending = [...this.pending.values()];
-      this.pending.clear();
-      for (const p of pending) clearTimeout(p.timer);
-      // close() let go of it on purpose (a stop, a project switch): nothing happened to the editor,
-      // and the project it belonged to may be gone, so there is nothing to diagnose.
-      if (this.ws !== ws) {
-        for (const p of pending)
-          p.reject(
-            new ToolError(`The connection to the editor was closed while handling ${p.method}; retry the call.`),
-          );
-        return;
-      }
+      // An old socket can finish closing after the next one's hello is already pending.
+      if (this.ws !== ws) return;
+      const pending = this.takePending();
       this.ws = undefined;
       this.onDisconnect();
       void this.whyClosed(info).then((text) => {
@@ -257,7 +258,7 @@ export class EditorClient {
       return `The editor did not answer ${method} within ${secs} s and does not respond at all: its main thread is blocked (an import, a long operation, or a freeze). godot_status shows when it answers again; godot_editor {action: "stop", force: true} ends a frozen editor.`;
     }
     if (ping.dialogs?.length) {
-      return `The editor did not finish ${method} within ${secs} s; it is showing a dialog: "${ping.dialogs.join('"; "')}". Ask the developer to answer it, then check the state before retrying.`;
+      return `The editor did not finish ${method} within ${secs} s; it is showing a dialog: "${ping.dialogs.map((d) => (typeof d === "string" ? d : [d.title, d.text, ...(d.items ?? [])].filter(Boolean).join(" "))).join('"; "')}". Ask the developer to answer it, then check the state before retrying.`;
     }
     return `The editor did not finish ${method} within ${secs} s (still working); it may still have applied it, so check the state before retrying.`;
   }
@@ -265,8 +266,10 @@ export class EditorClient {
   private receive(text: string): void {
     let msg: { id?: number; result?: unknown; error?: string; event?: string; data?: Record<string, unknown> };
     try {
-      msg = JSON.parse(text);
-    } catch {
+      msg = parseGodotJson(text) as typeof msg;
+    } catch (e) {
+      // Its request times out; without this line nothing would say that the editor did answer.
+      process.stderr.write(`[godot-mcp] unreadable message from the editor: ${(e as Error).message}\n`);
       return;
     }
     if (msg.event) {
@@ -281,10 +284,19 @@ export class EditorClient {
     else pending.resolve(msg.result ?? null);
   }
 
+  private takePending(): Pending[] {
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of pending) clearTimeout(p.timer);
+    return pending;
+  }
+
   close(): void {
     const ws = this.ws;
     this.ws = undefined;
     if (ws) {
+      for (const p of this.takePending())
+        p.reject(new ToolError(`The connection to the editor was closed while handling ${p.method}; retry the call.`));
       ws.close();
       this.onDisconnect();
     }

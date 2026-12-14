@@ -68,6 +68,9 @@ interface Held {
   buttons: Set<number>;
 }
 
+// Koffi keeps named types for the whole process, including across project switches.
+let typesRegistered = false;
+
 export class Win32Input {
   private lib: Record<string, Fn> | undefined;
   /** Keys (virtual-key codes) and buttons (up flags) we pressed and have not released. */
@@ -99,8 +102,11 @@ export class Win32Input {
     }
     if (!dpiAware)
       fail("Real desktop input needs Windows 10 1607 or newer (per-monitor DPI awareness); omit real: true.");
-    koffi.struct("MCP_POINT", { x: "int32_t", y: "int32_t" });
-    koffi.proto("bool __stdcall MCP_EnumWindowsProc(uintptr_t hwnd, intptr_t param)");
+    if (!typesRegistered) {
+      koffi.struct("MCP_POINT", { x: "int32_t", y: "int32_t" });
+      koffi.proto("bool __stdcall MCP_EnumWindowsProc(uintptr_t hwnd, intptr_t param)");
+      typesRegistered = true;
+    }
     const lib: Record<string, Fn> = {
       enumWindows: user32.func("bool __stdcall EnumWindows(MCP_EnumWindowsProc *cb, intptr_t param)"),
       windowPid: user32.func("uint32_t __stdcall GetWindowThreadProcessId(uintptr_t hwnd, _Out_ uint32_t *pid)"),

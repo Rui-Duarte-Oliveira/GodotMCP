@@ -13,6 +13,11 @@ export default defineTool({
       example: { path: "res://main.tscn" },
       run: async (a, ctx) => d.graph(ctx, a.path, a.depth),
     },
+    cycles: {
+      desc: "Show circular reference chains across the project or reachable from path. Includes runtime references that may be intentional.",
+      params: { path: z.string().optional(), limit: z.number().int().positive().optional() },
+      run: async (a, ctx) => d.cycles(ctx, a.path, a.limit),
+    },
     unused: {
       desc: "Assets nothing references by path, uid, class_name or autoload name (scenes, resources, images, audio, fonts, shaders, scripts); addons skipped unless path. transitive: also those used only by unused files.",
       params: {
@@ -38,7 +43,7 @@ export default defineTool({
       run: async (a, ctx) => d.missing(ctx, a.limit),
     },
     impact: {
-      desc: "What deleting files/folders does: direct references by file, files that then fail to load or parse (breaks), files further up that still load, and files that would become unused (orphans).",
+      desc: "What deleting files/folders does: direct references by file, files that then fail to load or parse (breaks), files further up that still load, and files no longer reachable from the game (orphans may still be used by tests).",
       params: { path: z.string().optional(), paths: z.array(z.string()).optional() },
       example: { path: "res://ui/old_menu" },
       run: async (a, ctx) => d.impact(ctx, d.pathList(a)),

@@ -58,7 +58,7 @@ func replay(p: Dictionary) -> Variant:
 		var ev: InputEvent = (item[1] as InputEvent).xformed_by(to_window)
 		if ev is InputEventMouse:
 			(ev as InputEventMouse).global_position = (ev as InputEventMouse).position
-		var id := _held_id(ev)
+		var id := rt.input_id(ev)
 		if not id.is_empty():
 			if ev.is_pressed():
 				held[id] = ev
@@ -87,17 +87,3 @@ func _on_window_input(ev: InputEvent) -> void:
 		return
 	var local := ev.xformed_by(rt.get_tree().root.get_final_transform().affine_inverse())
 	_recording.events.append([Time.get_ticks_msec() - int(_recording.start), var_to_str(local)])
-
-
-func _held_id(ev: InputEvent) -> String:
-	if ev is InputEventKey:
-		return (
-			"key:%d" % maxi((ev as InputEventKey).keycode, (ev as InputEventKey).physical_keycode)
-		)
-	if ev is InputEventMouseButton:
-		return "button:%d" % (ev as InputEventMouseButton).button_index
-	if ev is InputEventAction:
-		return "action:" + (ev as InputEventAction).action
-	if ev is InputEventScreenTouch:
-		return "touch:%d" % (ev as InputEventScreenTouch).index
-	return ""

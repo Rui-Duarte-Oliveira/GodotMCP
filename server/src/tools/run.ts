@@ -9,7 +9,7 @@ export default defineTool({
     "Run the game from the editor or as a process (args, exported builds, many instances): start, stop, list, wait.",
   actions: {
     start: {
-      desc: "Start the main scene or `scene`; mode editor (play in the open editor) or process (default: editor if one is open). Returns once the runtime helper answers; fails at once without the McpRuntime autoload. embedded: true when the editor's Game view holds the window (it sets the size; mode process gives a resizable window). If it fails, game calls without run refuse until a start succeeds.",
+      desc: "Start the main scene or `scene` and wait for McpRuntime. Defaults to an open editor unless process options are set. An embedded game uses the Game view size. Choose process mode to resize it. After a failed start, specify a run ID until a start succeeds. Use until_exit for command-line scenes.",
       params: {
         scene: z.string().optional(),
         mode: z.enum(["editor", "process"]).optional(),
@@ -21,12 +21,36 @@ export default defineTool({
           .string()
           .optional()
           .describe("Exported Linux binary or .pck to run instead of the project (process mode)"),
+        background: z
+          .boolean()
+          .optional()
+          .describe(
+            "Rendered, muted process run offscreen with no focus. Uses a temporary feature-specific override.cfg during launch. Use synthetic input.",
+          ),
         headless: z.boolean().optional().describe("Process run without a window"),
-        timeout: z.number().optional().describe("Seconds to wait for the game to be ready (default 60)"),
+        env: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe("Environment variables of a process run; never logged or listed"),
+        until_exit: z
+          .boolean()
+          .optional()
+          .describe("Process run: wait until it exits and return exit_code, seconds, output (last 100 lines), lines"),
+        timeout: z
+          .number()
+          .optional()
+          .describe("Seconds to wait for the game to be ready (default 60), or to exit with until_exit (default 300)"),
         replace: z.boolean().optional().describe("Stop the running game(s) first"),
       },
-      example: { mode: "process", args: ["--server=http://localhost:8080"] },
-      run: async (a, ctx) => startRun(ctx, { ...a, timeoutMs: (a.timeout ?? 60) * 1000 }),
+      example: {
+        mode: "process",
+        headless: true,
+        scene: "res://host/headless_runner.tscn",
+        args: ["--ticks=300"],
+        until_exit: true,
+      },
+      run: async ({ until_exit, ...a }, ctx) =>
+        startRun(ctx, { ...a, untilExit: until_exit, timeoutMs: (a.timeout ?? (until_exit ? 300 : 60)) * 1000 }),
     },
     stop: {
       desc: "Stop a run (default the newest) or all runs; waits until the game is gone.",
@@ -60,7 +84,7 @@ export default defineTool({
       },
     },
     wait: {
-      desc: 'Wait until a run is ready, has exited (returns its last output lines), printed a line matching `pattern`, or `condition` is true. condition: an Expression on the current scene (get_node("World/Weather").sync >= 0.999; autoloads by name); GDScript syntax (casts, ^"…") also works there with scene/tree/root. Clients usually give up on a call after ~120 s; wait at most ~100 s and repeat.',
+      desc: 'Wait until a run is ready, has exited (returns exit_code and its last output lines), printed a line matching `pattern`, or `condition` is true. condition: an Expression on the current scene (get_node("World/Weather").sync >= 0.999; autoloads by name); GDScript syntax (casts, ^"…") also works there with scene/tree/root. Clients usually give up on a call after ~120 s; wait at most ~100 s and repeat.',
       params: {
         run: z.string().optional(),
         for: z

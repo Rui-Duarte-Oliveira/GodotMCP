@@ -37,7 +37,7 @@ export default defineTool({
       editor: "tilemap.get",
     },
     set: edit(
-      "Set cells to one tile.",
+      "Set cells to one tile, or paint mixed tiles using the [x, y, source, atlas_x, atlas_y, alt] rows from get.",
       "set",
       { ...layer, cells, ...tileRef },
       { node: "Ground", cells: ["Vector2i(0, 0)", [1, 0]], source: 0, tile: "Vector2i(2, 0)" },

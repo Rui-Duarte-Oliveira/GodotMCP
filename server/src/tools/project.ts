@@ -54,7 +54,7 @@ export default defineTool({
       run: async ({ name }, ctx) => s.listInputs(ctx, name),
     },
     input_add: {
-      desc: 'Create an action or add events to it. Events: "Key Space", "Key Ctrl+S", "Key A (logical)", "Joy Button 0", "Joy Axis 1-", "Mouse Left".',
+      desc: 'Create an action or add events. "Key H" uses the physical key position, "Key H (logical)" the letter. Also accepts "Key Space", "Key Ctrl+S", "Joy Button 0", "Joy Axis 1-", "Mouse Left".',
       params: { name: z.string(), events: z.array(z.string()).optional(), deadzone: z.number().optional() },
       example: { name: "bet_1", events: ["Key F1", "Joy Button 0"] },
       edits: true,

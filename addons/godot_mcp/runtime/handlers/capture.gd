@@ -5,6 +5,7 @@ extends RefCounted
 
 const McpRuntimeCore := preload("res://addons/godot_mcp/runtime/runtime.gd")
 const Avi := preload("res://addons/godot_mcp/runtime/handlers/capture/avi.gd")
+const McpFrame := preload("res://addons/godot_mcp/runtime/handlers/capture/frame.gd")
 const Value := preload("res://addons/godot_mcp/core/value.gd")
 const MAX_RECORD_FRAMES := 1800
 ## Root viewport settings a staged shot copies, so it renders like the game (shadow atlas, AA, LOD).
@@ -30,6 +31,15 @@ const VIEWPORT_SETTINGS := [
 	"canvas_item_default_texture_filter",
 ]
 
+const DRAW := {
+	"normal": Viewport.DEBUG_DRAW_DISABLED,
+	"unshaded": Viewport.DEBUG_DRAW_UNSHADED,
+	"lighting": Viewport.DEBUG_DRAW_LIGHTING,
+	"wireframe": Viewport.DEBUG_DRAW_WIREFRAME,
+	"overdraw": Viewport.DEBUG_DRAW_OVERDRAW,
+	"normal_buffer": Viewport.DEBUG_DRAW_NORMAL_BUFFER,
+}
+
 var rt: McpRuntimeCore
 
 
@@ -48,14 +58,31 @@ func screenshot(p: Dictionary) -> Variant:
 	var check := _can_render()
 	if not check.is_empty():
 		return check
+	var mode := str(p.get("debug_draw", ""))
+	var renderer := RenderingServer.get_current_rendering_method()
+	if mode == "wireframe" and renderer == "gl_compatibility":
+		return rt.err("The Compatibility renderer draws no wireframe; run with Forward+ or Mobile.")
+	# The others accept this mode but draw the ordinary picture.
+	if mode == "normal_buffer" and renderer != "forward_plus":
+		return rt.err("Only the Forward+ renderer draws normal_buffer; run the game with it.")
 	var stage: Variant = _stage(p)
 	if typeof(stage) == TYPE_DICTIONARY and stage.has("_error"):
 		return stage
+	var view: Viewport = stage.get("viewport", rt.get_tree().root)
+	var previous := view.debug_draw
+	if not mode.is_empty():
+		if mode == "wireframe":
+			RenderingServer.set_debug_generate_wireframes(true)
+		view.debug_draw = DRAW[mode]
 	var grabbed: Variant
 	if stage.has("viewport"):
 		grabbed = await _grab_staged(stage)
 	else:
 		grabbed = await _grab(bool(p.get("native", false)))
+	if not mode.is_empty():
+		view.debug_draw = previous
+		if mode == "wireframe" and previous != Viewport.DEBUG_DRAW_WIREFRAME:
+			RenderingServer.set_debug_generate_wireframes(false)
 	_unstage(stage)
 	if typeof(grabbed) == TYPE_DICTIONARY:
 		return grabbed
@@ -253,18 +280,19 @@ func _crop(img: Image, p: Dictionary, staged: bool) -> Variant:
 	return img.get_region(rect)
 
 
-## Sets up a staged shot: `hide` nodes, and with `from` (a Node3D/Node2D, e.g. a Marker3D) or
-## `position` (+ `look_at`, `fov`) a temporary camera in a SubViewport that shares the game's
-## world, so the game's own camera and HUD are untouched. Returns the stage (see _unstage).
+## Sets up a staged shot: `hide` nodes, and with `from` (a Node3D/Node2D, e.g. a Marker3D),
+## `position` (+ `look_at`, `fov`) or `frame` (see frame.gd) a temporary camera in a SubViewport
+## that shares the game's world, so the game's own camera and HUD are untouched. Returns the stage
+## (see _unstage).
 func _stage(p: Dictionary) -> Variant:
 	var stage := {"hidden": []}
 	var hidden := _hide(p, stage)
 	if not hidden.is_empty():
 		_unstage(stage)
 		return hidden
-	if not p.has("from") and not p.has("position"):
+	if not p.has("from") and not p.has("position") and not p.has("frame"):
 		return stage
-	var aim := _aim(p)
+	var aim := McpFrame.aim(rt, p) if p.has("frame") else _aim(p)
 	if aim.has("_error"):
 		_unstage(stage)
 		return aim
@@ -313,6 +341,7 @@ func _stage(p: Dictionary) -> Variant:
 		var cam2 := Camera2D.new()
 		if model is Camera2D:
 			cam2.zoom = (model as Camera2D).zoom
+		cam2.zoom = aim.get("zoom", cam2.zoom)
 		vp.add_child(cam2)
 		rt.add_child(vp)
 		cam2.global_position = place

@@ -32,7 +32,7 @@ export default defineTool({
       edits: true,
     },
     set: {
-      desc: 'Set a theme item (kind color|constant|font|font_size|icon|stylebox; value null clears), or kind "variation" with the base type as value.',
+      desc: 'Set a theme item (kind color|constant|font|font_size|icon|stylebox, null clears), or kind "variation" with the base type as value. Save a theme file with godot_resource save.',
       params: { ...target, type, kind: z.string(), name: z.string().optional(), value: z.unknown() },
       example: {
         path: "res://ui/theme.tres",

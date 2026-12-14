@@ -111,13 +111,21 @@ func save(p: Dictionary) -> Variant:
 	var path: String = (root as Node).scene_file_path
 	if path.is_empty():
 		return ctx.err("This scene was never saved; use action save_as with a path.")
+	var conflict := ctx.check_scene_save([path], p)
+	if ctx.is_err(conflict):
+		return conflict
 	var others: Array = ctx.server.methods["files.edited_by_others"].call({"paths": [path]})
 	# with_preview=false: the thumbnail needs a renderer and fails in headless editors.
 	EditorInterface.save_scene_as(path, false)
+	if not ctx.server.methods["files.saved"].call({}).has(path):
+		return ctx.err("The editor did not write %s; check the Output panel." % path)
 	return _saved(path, others)
 
 
 func save_as(p: Dictionary) -> Variant:
+	var conflict := ctx.check_scene_save([], p)
+	if ctx.is_err(conflict):
+		return conflict
 	var root: Variant = ctx.scene_root(str(p.get("scene", "")))
 	if ctx.is_err(root):
 		return root
@@ -125,6 +133,8 @@ func save_as(p: Dictionary) -> Variant:
 	var others: Array = ctx.server.methods["files.edited_by_others"].call(
 		{"paths": [(root as Node).scene_file_path]}
 	)
+	if DirAccess.make_dir_recursive_absolute(path.get_base_dir()) != OK:
+		return ctx.err("Cannot create the folder for %s; check the parent path and permissions." % path)
 	EditorInterface.save_scene_as(path, false)
 	if not FileAccess.file_exists(path):
 		return ctx.err("The editor did not write %s; check the Output panel." % path)

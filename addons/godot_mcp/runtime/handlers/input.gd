@@ -329,20 +329,31 @@ func locate(p: Dictionary) -> Variant:
 	return out
 
 
-## {text, limit?} -> visible Controls whose shown text equals (else contains) `text`, with rects.
+## With no filter include icon-only controls as well as text.
 func find(p: Dictionary) -> Variant:
-	var hits := Controls.controls_with_text(rt.get_tree(), str(p.get("text", "")), true)
+	var hits := Controls.controls_with_text(
+		rt.get_tree(), str(p.get("text", "")), true, not p.has("text")
+	)
 	var out: Array = []
-	for c: Control in hits.slice(0, 20):
-		var rect := c.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, c.size)
+	var offset := int(p.get("offset", 0))
+	var end := offset + int(p.get("limit", 20))
+	for c: Control in hits.slice(offset, end):
+		var rect := Controls.visible_rect(c)
 		var match_info := {
 			"node": Game.label(rt.get_tree(), c),
 			"type": c.get_class(),
 			"text": Controls.shown_text(c),
 			"rect": Value.to_text(Rect2(rect.position.snappedf(0.1), rect.size.snappedf(0.1))),
 		}
+		if c is BaseButton and (c as BaseButton).disabled:
+			match_info.disabled = true
+		if c.has_focus() and not p.has("text"):
+			match_info.focused = true
 		out.append(match_info)
-	return {"matches": out, "total": hits.size()}
+	var result := {"matches": out, "total": hits.size()}
+	if end < hits.size():
+		result.next_offset = end
+	return result
 
 
 func _frames(count: int) -> void:
@@ -485,9 +496,7 @@ func _text_center(text: Variant) -> Variant:
 			)
 		)
 	_found_label = Game.label(rt.get_tree(), hits[0])
-	return (
-		(hits[0] as Control).get_global_transform_with_canvas() * ((hits[0] as Control).size / 2.0)
-	)
+	return Controls.visible_rect(hits[0]).get_center()
 
 
 func _node_center(path: String) -> Variant:

@@ -16,6 +16,7 @@ var _logs := {}
 func methods() -> Dictionary:
 	return {
 		"run.play": play,
+		"run.wait": wait_for_game,
 		"run.stop": stop,
 		"run.list": list,
 		"run.break": break_state,
@@ -34,7 +35,8 @@ func teardown() -> void:
 		ctx.debugger.game_event.disconnect(_on_game_event)
 
 
-## Plays the main scene or `scene`, then waits until the game's runtime helper has said hello.
+## Plays the main scene or `scene` and returns the scenes the editor saved for it. The server waits
+## for the game with run.wait, so it can tell these saves from later ones.
 func play(p: Dictionary) -> Variant:
 	if EditorInterface.is_playing_scene():
 		return ctx.err(
@@ -68,14 +70,44 @@ func play(p: Dictionary) -> Variant:
 		# The editor caches project settings and refreshes them on a deferred signal.
 		await (Engine.get_main_loop() as SceneTree).process_frame
 		await (Engine.get_main_loop() as SceneTree).process_frame
+	var paths: Array = ctx.server.methods["files.may_save"].call({"play": true})
+	var conflict: Dictionary = await ctx.server.methods["files.check_play"].call({"paths": paths})
+	if ctx.is_err(conflict):
+		ProjectSettings.set_setting(RUN_ARGS, old_args)
+		return conflict
+	var others: Array = ctx.server.methods["files.edited_by_others"].call({"paths": paths})
 	if scene.is_empty():
 		EditorInterface.play_main_scene()
 	else:
 		EditorInterface.play_custom_scene(scene)
-	var result: Variant = await _wait_for_game(int(p.get("timeout_ms", 30000)))
 	if not args.is_empty():
 		ProjectSettings.set_setting(RUN_ARGS, old_args)
-	return result
+	var saved: Array = ctx.server.methods["files.saved"].call({})
+	return {
+		"saved": saved,
+		"others": saved.filter(func(path: String) -> bool: return others.has(path)),
+	}
+
+
+## Waits until the runtime helper of the game just played has said hello.
+func wait_for_game(p: Dictionary) -> Variant:
+	var tree := Engine.get_main_loop() as SceneTree
+	var deadline := Time.get_ticks_msec() + int(p.get("timeout_ms", 30000))
+	var session := -1
+	while Time.get_ticks_msec() < deadline:
+		if not EditorInterface.is_playing_scene():
+			var message := (
+				"The game stopped right after starting; check godot_logs"
+				+ " and the editor's Output panel."
+			)
+			return ctx.err(message)
+		var ids: Array[int] = ctx.debugger.active_sessions()
+		if not ids.is_empty():
+			session = ids[-1]
+			if ctx.debugger.is_ready(session):
+				return {"session": session, "ready": true}
+		await tree.process_frame
+	return {"session": session, "ready": false}
 
 
 func stop(p: Dictionary) -> Variant:
@@ -149,23 +181,3 @@ func _on_game_event(session_id: int, event: String, data: Dictionary) -> void:
 		_logs[session_id] = kept
 	if ctx.server != null:
 		ctx.server.send_event("game", {"session": session_id, "event": event, "data": data})
-
-
-func _wait_for_game(timeout_ms: int) -> Variant:
-	var tree := Engine.get_main_loop() as SceneTree
-	var deadline := Time.get_ticks_msec() + timeout_ms
-	var session := -1
-	while Time.get_ticks_msec() < deadline:
-		if not EditorInterface.is_playing_scene():
-			var message := (
-				"The game stopped right after starting; check godot_logs"
-				+ " and the editor's Output panel."
-			)
-			return ctx.err(message)
-		var ids: Array[int] = ctx.debugger.active_sessions()
-		if not ids.is_empty():
-			session = ids[-1]
-			if ctx.debugger.is_ready(session):
-				return {"session": session, "ready": true}
-		await tree.process_frame
-	return {"session": session, "ready": false}

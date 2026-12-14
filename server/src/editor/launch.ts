@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { savingScenes } from "./saving.ts";
+import { saveFiles, savingScenes } from "./saving.ts";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { projectFiles } from "../lsp/walk.ts";
@@ -136,37 +136,66 @@ export interface StopOptions {
 
 /**
  * Closes the project's editor the way its window's close button does. Unsaved scenes are refused
- * unless saved or discarded. `force` kills an editor that does not answer or does not quit.
+ * unless saved or discarded. `force` kills an editor that does not answer or does not quit; with
+ * `save`, one that answers is not killed over a failed save, which would lose the unsaved edits.
  */
 export async function stopEditor(
   ctx: Ctx,
   opts: StopOptions,
-): Promise<{ stopped: boolean; pid?: number; saved?: string[]; killed?: boolean; headless?: boolean }> {
+): Promise<{ stopped: boolean; pid?: number; saved?: string[]; killed?: boolean; note?: string; headless?: boolean }> {
   const info = ctx.editor.readInfo();
   if (!info) return { stopped: false };
   let saved: string[] = [];
   let killed = false;
   let asked = false;
   ctx.editor.stoppedPid = info.pid;
+  const answers = async () => Boolean(await ctx.editor.ping(15000));
   try {
-    try {
-      const quit = () =>
-        ctx.editor.call<{ saved: string[] }>(
-          "editor.quit",
-          { save: opts.save ?? false, discard: opts.discard ?? false },
-          15000,
-        );
-      const reply = opts.save ? await savingScenes(ctx, await ctx.unsavedScenes(), quit) : await quit();
-      saved = reply.saved;
-      for (const path of saved) ctx.files.remember(path);
-      asked = true;
-    } catch (error) {
-      if (!opts.force || /^Unsaved scenes|^Saving failed/.test((error as Error).message)) throw error;
+    if (!(opts.save && opts.force) || (await answers())) {
+      try {
+        // Keep the editor open until the server has verified every write.
+        if (opts.save && (await ctx.unsavedScenes()).length) {
+          const paths = await ctx.editor.call<string[]>("files.may_save");
+          const reply = await savingScenes(
+            ctx,
+            paths,
+            () => ctx.editor.call<{ saved: string[] }>("editor.save_all", {}, 15000),
+            "all",
+          );
+          saved = [...reply.saved, ...(reply.also_saved ?? [])];
+        }
+        if (opts.save) {
+          const scripts = await ctx.files.unsavedScripts();
+          if (scripts.length) {
+            if (scripts.some((path) => !path.startsWith("res://") || !path.endsWith(".gd") || path.includes("::")))
+              fail("Save embedded or external scripts in the editor before closing it.");
+            await ctx.files.viaEditor(
+              scripts,
+              () => ctx.editor.call("editor.save_scripts", { paths: scripts }),
+              false,
+              {
+                scriptTabs: scripts,
+              },
+            );
+            saved.push(...scripts);
+          }
+          const resources = await ctx.unsavedResources();
+          if (resources.length) {
+            await ctx.editor.call("files.check_save", { paths: [] });
+            await saveFiles(ctx, resources);
+            saved.push(...resources);
+          }
+        }
+        await ctx.editor.call("editor.quit", { discard: !opts.save && opts.discard }, 15000);
+        asked = true;
+      } catch (error) {
+        if (!opts.force || /^Unsaved /.test((error as Error).message) || (opts.save && (await answers()))) throw error;
+      }
     }
     if (!asked || !(await gone(info.pid, 30000))) {
       if (!opts.force) {
         fail(
-          `The editor (pid ${info.pid}) is still running after 30 s; it may be asking about unsaved scripts. Answer it in the editor, or pass force: true to kill it.`,
+          `The editor (pid ${info.pid}) is still running after 30 s; check for a save prompt with godot_editor dialog or in the editor.`,
         );
       }
       killed = true;
@@ -174,9 +203,12 @@ export async function stopEditor(
       if (!(await gone(info.pid, 5000))) kill(info.pid, "SIGKILL");
       if (!(await gone(info.pid, 5000))) fail(`The editor (pid ${info.pid}) survived SIGKILL; check the process.`);
     }
-  } finally {
-    ctx.editor.close();
+  } catch (error) {
+    // A refused stop leaves the same editor running, including any unsaved edits.
+    ctx.editor.stoppedPid = undefined;
+    throw error;
   }
+  ctx.editor.close();
   ctx.editor.lastExit = { pid: info.pid, at: Date.now(), how: "stopped" };
   // The plugin does not get to clean up on quit; a stale file must not point at a dead editor.
   const file = join(ctx.project.mcpDir, "editor.json");
@@ -186,6 +218,7 @@ export async function stopEditor(
     pid: info.pid,
     ...(saved.length ? { saved } : {}),
     ...(killed ? { killed } : {}),
+    ...(opts.save && !asked ? { note: "The editor did not answer, so its pending changes were not saved." } : {}),
     headless: info.headless ?? false,
   };
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { pathList } from "../project/deps.ts";
+import { copyFrom } from "../project/copy_from.ts";
 import * as f from "../project/fileops.ts";
 import { defineTool } from "./registry.ts";
 
@@ -8,7 +9,8 @@ const type = z.string().optional().describe("scene|script|resource|image|audio|f
 export default defineTool({
   name: "godot_files",
   toolset: "core",
-  summary: "Project files: list, read, write, regex search, move/rename with reference fixing, delete/restore, usages.",
+  summary:
+    "Project files: list, read, write, regex search, move/rename with reference fixing, delete/restore, copy_from another project, usages.",
   actions: {
     list: {
       desc: "Files under a folder (recursive), filtered by glob and type; .import/.uid sidecars hidden.",
@@ -46,7 +48,7 @@ export default defineTool({
       run: async (a, ctx) => f.search(ctx, a),
     },
     move: {
-      desc: "Move/rename a file or folder with its .uid/.import sidecars and rewrite res:// references everywhere (uids stay), as one change: checked first, put back if a step fails.",
+      desc: "Move or rename a file or folder with its sidecars and rewrite res:// references as one change. Keeps UIDs, reopens saved scenes at their new paths (4.5+) and refuses unsaved scenes.",
       params: { path: z.string(), to: z.string().describe("new path, or an existing folder") },
       example: { path: "res://player.gd", to: "res://actors/player.gd" },
       edits: true,
@@ -68,6 +70,18 @@ export default defineTool({
       params: { path: z.string().optional(), paths: z.array(z.string()).optional() },
       edits: true,
       run: async (a, ctx) => f.restore(ctx, pathList(a)),
+    },
+    copy_from: {
+      desc: "Copy files or folders (res:// paths of the project at from) here, under to or at the same paths, with sidecars and uids, then import them. Refuses existing files unless overwrite.",
+      params: {
+        from: z.string().describe("absolute folder of another Godot project"),
+        paths: z.array(z.string()),
+        to: z.string().optional().describe("res:// folder in this project, defaults to the same paths"),
+        overwrite: z.boolean().optional(),
+      },
+      example: { from: "D:/games/old", paths: ["res://art/hero.png"], to: "res://art" },
+      edits: true,
+      run: async (a, ctx) => copyFrom(ctx, a),
     },
     usages: {
       desc: "Where a file (res:// or uid://) or folder is referenced, by file: count, lines, names used.",

@@ -27,12 +27,23 @@ export function format(p: Problem): string {
   return `${p.file}:${p.line}${p.column ? `:${p.column}` : ""} ${p.message}`;
 }
 
+/** What a script check found, and what the editor reloaded from disk (or could not) before it. */
+export interface ScriptCheck {
+  problems: Problem[];
+  reloaded: string[];
+  /** Scripts with both unsaved editor changes and changes on disk. */
+  conflicts: string[];
+}
+
 /** Parse and type-check scripts through the language server (honours the project's warning levels). */
-export async function checkScripts(ctx: Ctx, paths: string[]): Promise<Problem[]> {
+export async function checkScripts(ctx: Ctx, paths: string[]): Promise<ScriptCheck> {
   const client = await languageServer(ctx);
+  let fromEditor: { reloaded?: string[]; conflicts?: string[] } = {};
   if (lspSource(ctx) === "editor") {
     // The editor checks against its loaded scripts and class list; bring both in line with the disk.
-    await ctx.editor.call("files.refresh", { classes: scriptClasses(ctx) }, 30000).catch(() => undefined);
+    fromEditor = await ctx.editor
+      .call<typeof fromEditor>("files.refresh", { classes: scriptClasses(ctx) }, 30000)
+      .catch(() => ({}));
   }
   const skipped: string[] = [];
   const result = await syncFiles(ctx, client, paths, true, skipped);
@@ -53,7 +64,34 @@ export async function checkScripts(ctx: Ctx, paths: string[]): Promise<Problem[]
       });
     }
   }
-  return out;
+  return { problems: out, reloaded: fromEditor.reloaded ?? [], conflicts: fromEditor.conflicts ?? [] };
+}
+
+/** The warning for scripts whose unsaved copy in the script editor will overwrite the file. */
+export function conflictWarning(paths: string[]): string {
+  const one = paths.length === 1;
+  return `${paths.join(", ")} ${one ? "has" : "have"} unsaved changes in the script editor; ${one ? "its copy" : "those copies"} will overwrite disk changes when saved. Ask the developer which to keep. To discard editor edits, use godot_editor script, then dialog with the reload button and discard: true.`;
+}
+
+/** `reloaded` and `conflicts` (with their warning) of a script check, when there are any. */
+export function refreshFields(check: ScriptCheck): Record<string, unknown> {
+  return {
+    ...(check.reloaded.length ? { reloaded: check.reloaded } : {}),
+    ...(check.conflicts.length
+      ? { ok: false, conflicts: check.conflicts, warning: conflictWarning(check.conflicts) }
+      : {}),
+  };
+}
+
+/**
+ * Drops warnings whose code (the language server writes "(CODE): message") is in `ignore`.
+ * Errors stay: a warning the project raised to an error has no code and is not ignorable here.
+ */
+export function ignoring(problems: Problem[], ignore: string[] = []): { problems: Problem[]; ignored: number } {
+  if (!ignore.length) return { problems, ignored: 0 };
+  const codes = new Set(ignore.map((c) => c.toUpperCase()));
+  const kept = problems.filter((p) => p.error || !codes.has(/^\((\w+)\)/.exec(p.message)?.[1]?.toUpperCase() ?? ""));
+  return { problems: kept, ignored: problems.length - kept.length };
 }
 
 /**
@@ -316,7 +354,10 @@ export function changes(ctx: Ctx, checked: string[], problems: Problem[]): Recor
   };
 }
 
-/** Headless checker: loads each resource and compiles each shader, printing a marker before each. */
+/**
+ * Headless checker: loads each resource and compiles each shader, printing a marker before each.
+ * Scenes are also checked for properties their nodes' scripts no longer declare.
+ */
 const CHECKER = `extends SceneTree
 # Written by Godot MCP (godot_validate). Fully typed so strict warning settings accept it.
 
@@ -337,6 +378,8 @@ func _run() -> void:
 		var res: Resource = ResourceLoader.load(path)
 		if res == null:
 			printerr("ERROR: Failed to load ", path, ".")
+		elif res is PackedScene:
+			_check_stale(res as PackedScene)
 	for item: Variant in shaders:
 		var path: String = str(item)
 		printerr("@@MCP ", path)
@@ -349,4 +392,36 @@ func _run() -> void:
 		RenderingServer.force_sync()
 	printerr("@@MCP-END")
 	quit()
+
+
+## Warns about properties a scene stores on a scripted node that neither the script nor its class
+## declares (an @export removed or renamed since): Godot drops them on load without a word.
+func _check_stale(scene: PackedScene) -> void:
+	var state: SceneState = scene.get_state()
+	for i: int in state.get_node_count():
+		var script: Script = null
+		for j: int in state.get_node_property_count(i):
+			if state.get_node_property_name(i, j) == &"script":
+				script = state.get_node_property_value(i, j) as Script
+		if script == null:
+			continue
+		var declared: Dictionary = {}
+		for info: Dictionary in script.get_script_property_list():
+			declared[info.name] = true
+		var base: StringName = state.get_node_type(i)
+		if base == &"":
+			base = script.get_instance_base_type()
+		for info: Dictionary in ClassDB.class_get_property_list(base):
+			declared[info.name] = true
+		var owner_name: String = script.get_global_name()
+		if owner_name.is_empty():
+			owner_name = script.resource_path
+		for j: int in state.get_node_property_count(i):
+			var prop: String = state.get_node_property_name(i, j)
+			if prop == "script" or prop.contains("/") or declared.has(prop):
+				continue
+			printerr(
+				"WARNING: node ", state.get_node_path(i), " sets ", prop, ", which ", owner_name,
+				" no longer declares; reset it with godot_node reset."
+			)
 `;

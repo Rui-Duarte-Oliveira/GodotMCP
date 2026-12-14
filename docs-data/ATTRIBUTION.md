@@ -8,3 +8,7 @@ This production corpus contains unmodified reStructuredText manual pages from th
 License: **Creative Commons Attribution 3.0 (CC BY 3.0)**. Attribution: **Juan Linietsky, Ariel Manzur and the Godot community**. The exact upstream license texts are stored under `licenses/`; each page records its source URL, commit, content hash, license, and attribution in `catalog.json`.
 
 Corpus content-manifest SHA-256: `3fde888fcd98f22b3d3a1c79d2c8d0c60503fe56479e661b3a3413db277238dd`.
+
+## Import option names
+
+`import-options.json` contains enum labels extracted by `scripts/import-options.mjs` from the [Godot Engine importers](https://github.com/godotengine/godot/tree/4.7.2-stable/editor/import) at 4.6.1-stable and 4.7.2-stable. See [Godot's MIT license](licenses/godot-engine.txt).

@@ -1,4 +1,5 @@
-import { addonState } from "../project/install.ts";
+import { existsSync } from "node:fs";
+import { addonState, addonUpdateNote } from "../project/install.ts";
 import { versionAtLeast } from "../config.ts";
 import { defineTool } from "./registry.ts";
 
@@ -14,7 +15,14 @@ export default defineTool({
         try {
           const bin = ctx.godotBin();
           const version = ctx.godotVersion();
-          out.godot = { bin, version, support: support(version) };
+          // The console wrapper beside a Windows Godot prints to the terminal it runs in.
+          const console = bin.replace(/\.exe$/i, "_console.exe");
+          out.godot = {
+            bin,
+            version,
+            support: support(version),
+            ...(process.platform === "win32" && console !== bin && existsSync(console) ? { console } : {}),
+          };
         } catch (error) {
           out.godot = { error: (error as Error).message };
         }
@@ -36,6 +44,8 @@ export default defineTool({
               }),
         };
         const info = ctx.editor.readInfo();
+        const updated = addonUpdateNote(info?.pid);
+        if (updated) out.addon = updated;
         // The developer's open editor is found by itself: connect now so the answer is the real state.
         if (info && !ctx.editor.connected) await ctx.editor.connect().catch(() => undefined);
         if (info) {
@@ -47,11 +57,12 @@ export default defineTool({
           };
           if (info.headless) editor.headless = true;
           if (ctx.editor.connected) {
-            const ping = await ctx.editor.ping();
+            const ping = await ctx.editor.ping(2500, true);
             if (!ping)
               editor.busy =
                 "The editor does not answer: its main thread is blocked (an import, a long operation, or a freeze).";
             else {
+              if (ping.dialogs?.length) editor.dialogs = ping.dialogs;
               if (ping.scanning) editor.scanning = true;
               if (ping.running)
                 editor.working_on = `${ping.running} for ${Math.round((ping.running_ms ?? 0) / 1000)} s`;

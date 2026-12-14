@@ -7,6 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { godotDataDir } from "../config.ts";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
+import { stripAnsi } from "../godot-text.ts";
 import { runToEnd } from "../procs.ts";
 import { parseCfg, parsePackedStrings, unquote } from "../project/cfg.ts";
 import { realpathOfExisting, within } from "../project/paths.ts";
@@ -227,8 +228,7 @@ function defaultFile(ctx: Ctx, preset: Preset, mode: ExportMode): string {
 
 /** Lines worth showing from Godot's export output: no banner or progress bars. */
 export function exportLog(text: string): string[] {
-  return text
-    .replace(/\x1b\[[0-9;]*m/g, "")
+  return stripAnsi(text)
     .split("\n")
     .map((l) => l.trimEnd())
     .filter((l) => l.trim() && !/^\[\s*(\d+%|DONE)\s*\]/.test(l.trim()) && !/^Godot Engine v/.test(l))

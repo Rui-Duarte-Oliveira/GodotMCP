@@ -21,6 +21,16 @@ const EXAMPLES := {
 }
 
 
+## Godot writes vertical tabs as \v but only reads \u000b. Leave escaped backslashes intact.
+static func parse_message(text: String) -> Variant:
+	if text.contains("\\v"):
+		var parts := text.split("\\\\")
+		for i in parts.size():
+			parts[i] = parts[i].replace("\\v", "\\u000b")
+		text = "\\\\".join(parts)
+	return JSON.parse_string(text)
+
+
 ## Wire value for any Variant.
 static func to_json(value: Variant) -> Variant:
 	match typeof(value):
@@ -133,8 +143,11 @@ static func from_json(
 		value = items
 	elif typeof(raw) == TYPE_DICTIONARY:
 		var dict := {}
+		var value_type: int = current.get_typed_value_builtin() if current is Dictionary else TYPE_NIL
+		var text_type := value_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
 		for key in raw:
-			var parsed := from_json(raw[key])
+			var hint: int = value_type if text_type and raw[key] is String else TYPE_NIL
+			var parsed := from_json(raw[key], hint)
 			if parsed.has("_error"):
 				return parsed
 			dict[key] = parsed.value
@@ -144,10 +157,12 @@ static func from_json(
 		if hint_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
 			value = unwrap_text(text)
 		else:
-			var parsed := parse_literal(text)
+			var parsed := parse_literal(text, current is Dictionary and current.is_typed())
 			if parsed.has("_error"):
 				if hint_type == TYPE_NIL:
 					value = text
+				elif parsed._error.ends_with("Godot types it on assignment."):
+					return parsed
 				else:
 					return {
 						"_error":
@@ -189,7 +204,7 @@ static func unwrap_text(text: String) -> String:
 
 ## Parses GDScript literal text: constructors, constants, arrays, dictionaries, numbers,
 ## preload("res://…")/load("res://…") and bare res:// or uid:// paths.
-static func parse_literal(text: String) -> Dictionary:
+static func parse_literal(text: String, typed_dictionary: bool = false) -> Dictionary:
 	var stripped := text.strip_edges()
 	var load_re := RegEx.create_from_string('^(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)$')
 	var m := load_re.search(stripped)
@@ -199,17 +214,41 @@ static func parse_literal(text: String) -> Dictionary:
 		return _load_resource(stripped)
 	if stripped == "null":
 		return {"value": null}
-	if (
-		stripped.begins_with('&"')
-		or stripped.begins_with('^"')
-		or stripped.begins_with("Array[")
-		or stripped.begins_with("Dictionary[")
-		or stripped.begins_with("Packed")
-	):
+	if stripped.begins_with('&"') or stripped.begins_with('^"'):
 		var v: Variant = str_to_var(stripped)
 		if v == null:
 			return {"_error": "Cannot parse %s." % stripped}
 		return {"value": v}
+	var collection := (
+		stripped.begins_with("Array[")
+		or stripped.begins_with("Dictionary[")
+		or stripped.begins_with("Packed")
+	)
+	if collection:
+		# Let _typed_dictionary check each entry before Godot can silently drop them all.
+		if not (typed_dictionary and stripped.begins_with("Dictionary[")):
+			var v: Variant = str_to_var(stripped)
+			if v != null:
+				return {"value": v}
+		# Array[T]([preload(…)]): the target property types the plain list on assignment.
+		var inner := RegEx.create_from_string(
+			"^(?:Array|Dictionary)\\[[^\\]]*\\]\\(([\\s\\S]*)\\)$"
+		).search(stripped)
+		if inner != null:
+			stripped = inner.get_string(1).strip_edges()
+	var parsed := _evaluate(stripped)
+	if collection and parsed.has("_error"):
+		parsed["_error"] = (
+			str(parsed._error).trim_suffix(".")
+			+ '; for a typed array write a plain list such as [preload("res://a.tres")],'
+			+ " Godot types it on assignment."
+		)
+	return parsed
+
+
+## Evaluates literal text with Expression, which knows constructors (Packed*Array([…]) too) but
+## not preload()/load().
+static func _evaluate(stripped: String) -> Dictionary:
 	# preload()/load() inside a dictionary or array literal: Expression knows neither, so each
 	# resource is loaded here and passed in as an input variable.
 	var names := PackedStringArray()
@@ -251,20 +290,8 @@ static func convert_to(value: Variant, hint_type: int, current: Variant = null) 
 			typeof(value) == TYPE_DICTIONARY
 			and typeof(current) == TYPE_DICTIONARY
 			and current.is_typed()
-			and not value.is_typed()
 		):
-			return {
-				"value":
-				Dictionary(
-					value,
-					current.get_typed_key_builtin(),
-					current.get_typed_key_class_name(),
-					current.get_typed_key_script(),
-					current.get_typed_value_builtin(),
-					current.get_typed_value_class_name(),
-					current.get_typed_value_script()
-				),
-			}
+			return _typed_dictionary(value, current)
 		return {"value": value}
 	if hint_type == TYPE_OBJECT:
 		if value == null or typeof(value) == TYPE_OBJECT:
@@ -302,31 +329,53 @@ static func typed_array(items: Array, like: Array) -> Dictionary:
 	var builtin := like.get_typed_builtin()
 	var cls := like.get_typed_class_name()
 	var script: Variant = like.get_typed_script()
-	var numeric := [TYPE_INT, TYPE_FLOAT]
-	var texts := [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
 	for i in items.size():
 		var item: Variant = items[i]
-		var ok := (
-			typeof(item) == builtin
-			or (builtin in numeric and typeof(item) in numeric)
-			or (builtin in texts and typeof(item) in texts)
-		)
-		if builtin == TYPE_OBJECT:
-			ok = (
-				item == null
-				or (
-					typeof(item) == TYPE_OBJECT
-					and (cls.is_empty() or (item as Object).is_class(cls))
-				)
-			)
-			if ok and item != null and script is Script:
-				ok = _extends_script(item, script)
-		if not ok:
+		if not _fits(item, builtin, cls, script):
 			return {
 				"_error":
 				"Element %d (%s) does not fit %s." % [i, to_text(item), _array_type_text(like)],
 			}
 	return {"value": Array(items, builtin, cls, script)}
+
+
+static func _fits(item: Variant, builtin: int, cls: StringName, script: Variant) -> bool:
+	if builtin == TYPE_OBJECT:
+		if item == null:
+			return true
+		return (
+			typeof(item) == TYPE_OBJECT
+			and (cls.is_empty() or (item as Object).is_class(cls))
+			and (not script is Script or _extends_script(item, script))
+		)
+	var numeric := [TYPE_INT, TYPE_FLOAT]
+	var texts := [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
+	return (
+		builtin == TYPE_NIL or typeof(item) == builtin
+		or (builtin in numeric and typeof(item) in numeric)
+		or (builtin in texts and typeof(item) in texts)
+	)
+
+
+static func _typed_dictionary(items: Dictionary, like: Dictionary) -> Dictionary:
+	var kt := like.get_typed_key_builtin()
+	var kc := like.get_typed_key_class_name()
+	var ks: Variant = like.get_typed_key_script()
+	var vt := like.get_typed_value_builtin()
+	var vc := like.get_typed_value_class_name()
+	var vs: Variant = like.get_typed_value_script()
+	for key in items:
+		if not _fits(key, kt, kc, ks):
+			return {"_error": "Key %s does not fit %s." % [to_text(key), type_string(kt)]}
+		if not _fits(items[key], vt, vc, vs):
+			return {
+				"_error": "Value %s for key %s does not fit %s."
+				% [to_text(items[key]).trim_suffix(".0"), to_text(key), type_string(vt)],
+			}
+	var typed := Dictionary(items, kt, kc, ks, vt, vc, vs)
+	if typed.size() != items.size():
+		return {"_error": "Check dictionary key and value types; conversion would lose entries."}
+	return {"value": typed}
 
 
 ## Parses a value for a property of `obj`, using the property's type, enum names and current value.

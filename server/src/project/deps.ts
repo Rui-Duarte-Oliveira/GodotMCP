@@ -70,6 +70,41 @@ export function graph(ctx: Ctx, path: string, depth = 10, limit = 150): Record<s
   };
 }
 
+/** Report example loops, not every permutation of a mutually dependent group. */
+export function cycles(ctx: Ctx, path?: string, limit = 20) {
+  const index = new ProjectIndex(ctx.project);
+  const roots = path ? [target(ctx, index, path)] : index.files.filter((f) => !f.startsWith("res://addons/godot_mcp/"));
+  const visited = new Set<string>();
+  const active = new Map<string, number>();
+  const cycles: string[][] = [];
+  const stack: { file: string; next: Iterator<string> }[] = [];
+  function enter(file: string) {
+    visited.add(file);
+    active.set(file, stack.length);
+    const refs = new Set(index.refsOf(file).map((r) => r.target));
+    stack.push({ file, next: refs.values() });
+  }
+  for (const root of roots) {
+    if (visited.has(root)) continue;
+    enter(root);
+    while (stack.length) {
+      const top = stack.at(-1)!;
+      const edge = top.next.next();
+      if (edge.done) {
+        active.delete(top.file);
+        stack.pop();
+        continue;
+      }
+      const start = active.get(edge.value);
+      if (start !== undefined) {
+        if (cycles.length === limit) return { cycles, truncated: true };
+        cycles.push([...stack.slice(start).map((f) => f.file), edge.value]);
+      } else if (!visited.has(edge.value) && index.exists(edge.value)) enter(edge.value);
+    }
+  }
+  return { cycles };
+}
+
 /** Engine-loaded files that nothing references by path. */
 const IMPLICIT = /(^|\/)(default_bus_layout\.tres|default_env\.tres|icon\.svg|export_presets\.cfg|project\.godot)$/;
 const ASSET_TYPES = ["scene", "resource", "image", "audio", "font", "shader", "model", "script"];

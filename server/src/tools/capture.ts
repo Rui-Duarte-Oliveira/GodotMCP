@@ -26,7 +26,23 @@ const staging = {
   position: z.string().optional().describe('Camera position instead of from: "Vector3(x, y, z)" (or Vector2 for 2D)'),
   look_at: z.string().optional().describe('With position: point to look at, "Vector3(x, y, z)"'),
   fov: z.number().optional().describe("Field of view in degrees for the temporary 3D camera"),
-  hide: z.array(z.string()).optional().describe("Nodes hidden for the shot (e.g. the player), restored after"),
+  hide: z
+    .array(z.string())
+    .optional()
+    .describe('Node paths hidden for the shot, e.g. ["Player", "World/Trees"]; restored after'),
+};
+/** Screenshot only: a temporary camera placed to show one node whole. */
+const framing = {
+  frame: z
+    .string()
+    .optional()
+    .describe("Node to frame: 3D fits its meshes in view (from the front, 20° down), 2D centres and zooms on it"),
+  distance: z.number().optional().describe("With frame (3D): camera distance from the bounds' centre"),
+  yaw: z
+    .number()
+    .optional()
+    .describe("With frame (3D): degrees around the world up axis; 0 = front (+Z side), 90 = +X side"),
+  pitch: z.number().optional().describe("With frame (3D): degrees above the horizon, default 20"),
 };
 const SHOT_DIR = "res://screenshots";
 const name = z
@@ -53,24 +69,46 @@ export async function screenshot(
     node?: string;
     max?: number;
     native?: boolean;
+    debug_draw?: string;
     from?: string;
     position?: string;
     look_at?: string;
     fov?: number;
     hide?: string[];
+    frame?: string;
+    distance?: number;
+    yaw?: number;
+    pitch?: number;
   },
   stem = "shot",
 ): Promise<RawResult & { path: string; info: Record<string, unknown> }> {
   const path = outPath(ctx, stem, ".png");
   const jpeg = path.replace(/\.png$/, ".jpg");
   const { run: _r, max: _m, ...rest } = args;
+  if (args.frame && (args.from || args.position))
+    fail("Pass frame alone, or from or position: they all place the camera.");
   const info = (await ctx.runs.call(args.run, "capture.screenshot", {
     path,
     jpeg,
     max: args.max ?? 960,
     ...Object.fromEntries(
       Object.entries(rest).filter(
-        ([k, v]) => v !== undefined && ["native", "node", "from", "position", "look_at", "fov", "hide"].includes(k),
+        ([k, v]) =>
+          v !== undefined &&
+          [
+            "debug_draw",
+            "native",
+            "node",
+            "from",
+            "position",
+            "look_at",
+            "fov",
+            "hide",
+            "frame",
+            "distance",
+            "yaw",
+            "pitch",
+          ].includes(k),
       ),
     ),
   })) as Record<string, unknown>;
@@ -198,7 +236,7 @@ export default defineTool({
     "Game screenshots (fitted, node rect, native-resolution tiles), frame sequences, live recording, Movie Maker movies, visual baseline compare.",
   actions: {
     screenshot: {
-      desc: "Screenshot of the running game as an inline JPEG (fitted to max) and a PNG under .godot/mcp/out/; `save` also writes the PNG into the project. from/position shoot through a temporary camera (staged shots); hide hides nodes for the shot.",
+      desc: "Screenshot of the running game as an inline JPEG (fitted to max) and a PNG under .godot/mcp/out/; `save` also writes the PNG into the project. from/position/frame shoot through a temporary camera (staged shots); frame fits a node in view; hide hides nodes for the shot.",
       params: {
         run,
         node,
@@ -209,6 +247,11 @@ export default defineTool({
           .optional()
           .describe("Also save the PNG: a res:// .png path, or a bare name for res://screenshots/<name>.png"),
         ...staging,
+        debug_draw: z
+          .enum(["normal", "unshaded", "lighting", "wireframe", "overdraw", "normal_buffer"])
+          .optional()
+          .describe("Temporary viewport debug mode for this shot; normal_buffer needs the Forward+ renderer"),
+        ...framing,
       },
       example: { from: "World/Rooms/Archive/CameraMarker", hide: ["Player"], max: 640 },
       run: async (args, ctx) => {

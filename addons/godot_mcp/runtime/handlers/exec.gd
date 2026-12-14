@@ -8,11 +8,7 @@ const Value := preload("res://addons/godot_mcp/core/value.gd")
 
 const MAX_OUTPUT := 4000
 const MAX_ENTRIES := 2000
-const SNIPPET_WARNINGS_OFF := (
-	'@warning_ignore_start("untyped_declaration", "inferred_declaration", '
-	+ '"unsafe_property_access", "unsafe_method_access", "unsafe_cast", "unsafe_call_argument", '
-	+ '"return_value_discarded", "unused_variable", "shadowed_variable")'
-)
+const WARNING_SETTINGS := "debug/gdscript/warnings/"
 ## Compiled snippets get a path here (never written to disk), so their errors can be told apart
 ## from those of scripts they load, and a debugger break inside one is recognised as the snippet's.
 const SNIPPET_DIR := "res://.godot/mcp/exec/"
@@ -21,6 +17,7 @@ const NOISE := [
 	"Task 'update_scripts_classes' already exists",
 	"Too many instances using shader instance variables",
 	"instance_buffer_pos.has(p_instance)",
+	"Cannot save GDScript file '" + SNIPPET_DIR,
 ]
 const GAME_TYPES := {"tree": "SceneTree", "scene": "Node", "root": "Window"}
 
@@ -62,6 +59,7 @@ func _add(entry: Dictionary) -> void:
 	mutex.lock()
 	seq += 1
 	entry.seq = seq
+	entry.t = Time.get_ticks_msec()
 	entries.append(entry)
 	if entries.size() > %d:
 		entries.pop_front()
@@ -96,6 +94,7 @@ func cursor() -> int:
 
 static var _logger: Object = null
 static var _counter := 0
+static var _warnings_off := ""
 
 var rt: McpRuntimeCore
 
@@ -126,27 +125,37 @@ static func release_logger() -> void:
 	_logger = null
 
 
-## Compiles `code` as the body of run() with `bindings` as member variables (typed per `types`),
-## runs it and returns {value, output} or an error. A one-line expression returns its value.
-## Top-level `func` blocks become helper methods of the snippet.
-static func run(code: String, bindings: Dictionary, types: Dictionary = {}) -> Variant:
-	var log := logger()
-	var body := code.dedent().strip_edges(false, true)
-	if body.strip_edges().is_empty():
-		return {"_error": "The snippet is empty; pass GDScript statements in code."}
-	var compiled: Dictionary = {}
-	if body.split("\n").size() == 1 and not body.strip_edges().begins_with("return"):
-		compiled = _compile_snippet("return " + body.strip_edges(), bindings, types, log)
-	if compiled.is_empty() or compiled.has("_error"):
-		compiled = _compile_snippet(body, bindings, types, log)
+static func run(p: Dictionary, bindings: Dictionary, types: Dictionary) -> Variant:
+	if p.has("file"):
+		return await _run_file(str(p.file), bindings)
+	var compiled := compile(str(p.get("code", "")), types, int(p.get("variant", -1)))
 	if compiled.has("_error"):
 		return compiled
-	return await _execute(compiled, bindings, log, "The snippet failed at line %d: %s")
+	return await run_compiled(compiled, bindings)
+
+
+## Profiling excludes compilation. The editor can select the variant its language server accepted.
+static func compile(code: String, types: Dictionary, variant := -1) -> Dictionary:
+	if code.strip_edges().is_empty():
+		return {"_error": "The snippet is empty; pass GDScript statements in code."}
+	var bodies := _bodies(code)
+	if variant >= 0 and variant < bodies.size():
+		bodies = PackedStringArray([bodies[variant]])
+	var compiled: Dictionary = {}
+	for body: String in bodies:
+		compiled = _compile_snippet(body, types, logger())
+		if not compiled.has("_error"):
+			break
+	return compiled
+
+
+static func run_compiled(compiled: Dictionary, bindings: Dictionary) -> Variant:
+	return await _execute(compiled, bindings, logger(), "The snippet failed at line %d: %s")
 
 
 ## Runs the `run()` function of a script file, compiled fresh from disk (no stale cached copy).
 ## Bindings are set on the instance where the script declares a variable of that name.
-static func run_file(path: String, bindings: Dictionary, _types: Dictionary = {}) -> Variant:
+static func _run_file(path: String, bindings: Dictionary) -> Variant:
 	var log := logger()
 	if not path.begins_with("res://") and not path.begins_with("user://"):
 		path = "res://" + path.trim_prefix("/")
@@ -162,21 +171,27 @@ static func run_file(path: String, bindings: Dictionary, _types: Dictionary = {}
 	for i in source.count("\n") + 1:
 		map.append(i + 1)
 	script.source_code = source
-	var own := path
-	if not as_file(script, path):
-		own = _next_path("file")
-		script.resource_path = own
+	var own := as_file(script, path)
 	var start: int = log.call("cursor") if log != null else 0
-	if _reload(script) != OK:
+	var error := _reload(script)
+	# A scene save can write and reload every edited script in the resource cache,
+	# even while run() is executing. Only compilation needs the sibling path.
+	if own != path:
+		script.resource_path = _next_path("file") if error == OK else ""
+	if error != OK:
 		var entry := _compile_error(log, start, own)
 		if entry.is_empty():
 			return {"_error": "%s does not compile; check it with godot_validate." % path}
 		var src_line := _source_line({"map": map}, int(entry.line))
 		var reason := str(entry.text).trim_prefix("Parse Error: ")
 		return {"_error": "%s:%d does not compile: %s" % [path, src_line, reason]}
+	if own != path:
+		own = script.resource_path
 	if not script.can_instantiate():
+		_forget_path(script)
 		return {"_error": "%s cannot be instantiated; give it a class body with func run()." % path}
 	if not script.get_script_method_list().any(func(m: Dictionary) -> bool: return m.name == "run"):
+		_forget_path(script)
 		return {
 			"_error":
 			(
@@ -189,14 +204,15 @@ static func run_file(path: String, bindings: Dictionary, _types: Dictionary = {}
 	)
 
 
-## Gives a fresh copy of a project script that file's path without replacing the loaded copy in the
-## resource cache, so relative preloads and its class_name resolve as in the file. Godot compiles a
-## GDScript under that path only from 4.6 on; returns false before.
-static func as_file(script: GDScript, path: String) -> bool:
+## Before 4.6 there is no separate path cache. A unique sibling keeps relative
+## preloads working without displacing the project's live script.
+static func as_file(script: GDScript, path: String) -> String:
 	if int(Engine.get_version_info().hex) < 0x040600:
-		return false
+		var sibling := path.get_base_dir().path_join(".mcp_" + _next_path("file").get_file())
+		script.resource_path = sibling
+		return sibling
 	script.set_path_cache(path)
-	return true
+	return path
 
 
 static func _execute(
@@ -232,7 +248,9 @@ static func _execute(
 		result.output = output.left(MAX_OUTPUT)
 	var errors := _errors(entries, compiled)
 	if not errors.is_empty():
-		result.errors = errors
+		result.errors = errors.slice(0, 10)
+		if errors.size() > 10:
+			result.errors_omitted = errors.size() - 10
 	return result
 
 
@@ -268,8 +286,6 @@ static func _errors(entries: Array, compiled: Dictionary = {}) -> Array:
 			line = _source_line(compiled, line)
 			at = "%s:%d" % [compiled.file, line] if compiled.has("file") else "line %d" % line
 		out.append(("WARNING: %s (%s)" if entry.kind == "warning" else "%s (%s)") % [text, at])
-		if out.size() >= 10:
-			break
 	return out
 
 
@@ -285,16 +301,60 @@ static func _next_path(kind: String) -> String:
 	return "%s%s_%d_%d.gd" % [SNIPPET_DIR, kind, OS.get_process_id(), _counter]
 
 
+static func sources(code: String, types: Dictionary) -> Array:
+	var out: Array = []
+	for body: String in _bodies(code):
+		out.append(_build(body, types))
+	return out
+
+
+## The snippet as run() bodies to try: a one-line expression first as `return <it>`.
+static func _bodies(code: String) -> PackedStringArray:
+	var body := code.dedent().strip_edges(false, true)
+	if body.split("\n").size() == 1 and not body.strip_edges().begins_with("return"):
+		return PackedStringArray(["return " + body.strip_edges(), body])
+	return PackedStringArray([body])
+
+
+static func _compile_snippet(body: String, types: Dictionary, log: Object) -> Dictionary:
+	var built := _build(body, types)
+	var script := GDScript.new()
+	script.source_code = built.source
+	var path := _next_path("snippet")
+	script.resource_path = path
+	var compiled := {"script": script, "path": path, "map": built.map}
+	var start: int = log.call("cursor") if log != null else 0
+	if _reload(script) == OK:
+		return compiled
+	_forget_path(script)
+	var entry := _compile_error(log, start, path)
+	if entry.is_empty():
+		return {
+			"_error":
+			"The snippet does not compile; check its syntax (error details need Godot 4.5+).",
+		}
+	var message := str(entry.text).trim_prefix("Parse Error: ")
+	if message.contains("Standalone lambdas") or message.contains("not found in base self"):
+		message += (
+			" (declare helpers as top-level `func name():` blocks; they see the bindings, "
+			+ "not the snippet's local variables)"
+		)
+	return {
+		"_error":
+		(
+			"The snippet does not compile at line %d: %s"
+			% [_source_line(compiled, int(entry.line)), message]
+		),
+	}
+
+
 ## Splits top-level `func` blocks off the snippet and builds the script source, mapping each
-## generated line back to the snippet line it came from.
-static func _compile_snippet(
-	body: String, bindings: Dictionary, types: Dictionary, log: Object
-) -> Dictionary:
+## generated line back to the snippet line it came from (0: generated).
+static func _build(body: String, types: Dictionary) -> Dictionary:
 	var indent := "    " if body.begins_with(" ") or body.contains("\n ") else "\t"
-	# Projects may treat these warnings as errors; a throwaway snippet should still compile.
-	var header := "@tool\nextends RefCounted\n%s\n\n" % SNIPPET_WARNINGS_OFF
-	for key: String in bindings:
-		header += "var %s: %s\n" % [key, types[key]] if types.has(key) else "var %s\n" % key
+	var header := "@tool\nextends RefCounted\n%s\n\n" % _warnings_ignored()
+	for key: String in types:
+		header += "var %s: %s\n" % [key, types[key]]
 	header += "\n\nfunc run():\n"
 	var lines: PackedStringArray = []
 	var map: Array[int] = []
@@ -331,34 +391,22 @@ static func _compile_snippet(
 		for item: Array in funcs:
 			lines.append(str(item[1]))
 			map.append(int(item[0]))
-	var script := GDScript.new()
-	script.source_code = header + "\n".join(lines) + "\n"
-	var path := _next_path("snippet")
-	script.resource_path = path
-	var compiled := {"script": script, "path": path, "map": map}
-	var start: int = log.call("cursor") if log != null else 0
-	if _reload(script) == OK:
-		return compiled
-	_forget_path(script)
-	var entry := _compile_error(log, start, path)
-	if entry.is_empty():
-		return {
-			"_error":
-			"The snippet does not compile; check its syntax (error details need Godot 4.5+).",
-		}
-	var message := str(entry.text).trim_prefix("Parse Error: ")
-	if message.contains("Standalone lambdas") or message.contains("not found in base self"):
-		message += (
-			" (declare helpers as top-level `func name():` blocks; they see the bindings, "
-			+ "not the snippet's local variables)"
-		)
-	return {
-		"_error":
-		(
-			"The snippet does not compile at line %d: %s"
-			% [_source_line(compiled, int(entry.line)), message]
-		),
-	}
+	return {"source": header + "\n".join(lines) + "\n", "map": map}
+
+
+## Ignores every warning the project's settings know: a project (or Godot, as with
+## inference_on_variant) may raise one to an error, and a throwaway snippet should still compile.
+static func _warnings_ignored() -> String:
+	if not _warnings_off.is_empty():
+		return _warnings_off
+	var names: PackedStringArray = []
+	for info: Dictionary in ProjectSettings.get_property_list():
+		var key := str(info.name)
+		# Warning levels are ints; enable, exclude_addons and directory_rules are not warnings.
+		if key.begins_with(WARNING_SETTINGS) and int(info.type) == TYPE_INT:
+			names.append('"%s"' % key.trim_prefix(WARNING_SETTINGS))
+	_warnings_off = "@warning_ignore_start(%s)" % ", ".join(names)
+	return _warnings_off
 
 
 ## The first compile error logged for the script at `path` since `start`, or {}.
@@ -397,11 +445,7 @@ func methods() -> Dictionary:
 func exec(p: Dictionary) -> Variant:
 	var tree := rt.get_tree()
 	var bindings := {"tree": tree, "scene": tree.current_scene, "root": tree.root}
-	var result: Variant
-	if p.has("file"):
-		result = await run_file(str(p.file), bindings, GAME_TYPES)
-	else:
-		result = await run(str(p.get("code", "")), bindings, GAME_TYPES)
+	var result: Variant = await run(p, bindings, GAME_TYPES)
 	# One more frame, so an error the game raises right after (a script tripping over what the
 	# snippet changed) is reported now, not by the next call.
 	if typeof(result) == TYPE_DICTIONARY and not result.has("_error"):
@@ -411,5 +455,7 @@ func exec(p: Dictionary) -> Variant:
 		if log != null:
 			var later := _errors(log.call("since", start))
 			if not later.is_empty():
-				result.errors_after = later
+				result.errors_after = later.slice(0, 10)
+				if later.size() > 10:
+					result.errors_after_omitted = later.size() - 10
 	return result

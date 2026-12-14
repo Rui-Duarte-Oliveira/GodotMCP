@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import { savingScenes, sceneOrCurrent } from "../editor/saving.ts";
+import { editorEdit, savingScenes, sceneOrCurrent } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
 import { startEditor, stopEditor } from "../editor/launch.ts";
+import { conflictWarning } from "../lsp/validate.ts";
+import { groupRepeats } from "../game/repeats.ts";
 import { capped } from "../project/fs_helpers.ts";
 import { touchStaleUidOwners } from "../project/uids.ts";
 import { defineTool, type RawResult } from "./registry.ts";
@@ -19,11 +21,20 @@ async function saveAndRemember(
   args: Record<string, unknown>,
   scenes: string[],
 ): Promise<unknown> {
-  const result = await savingScenes(ctx, scenes, () =>
-    ctx.editor.call<{ saved: string[]; closed?: string[] }>(method, args),
+  const { close, ...params } = args;
+  const result = await savingScenes(
+    ctx,
+    scenes,
+    () => ctx.editor.call<{ saved: string[] }>(method, params),
+    method === "editor.save_all" ? "all" : "single",
   );
-  // The editor wrote these for the agent; later server writes should not see them as foreign.
-  for (const path of result.saved) ctx.files.remember(path);
+  if (close) {
+    const closed = await ctx.editor.call<string[]>(
+      "editor.close_opened",
+      method === "editor.save" ? { paths: result.saved } : {},
+    );
+    return { ...result, closed };
+  }
   return result;
 }
 
@@ -35,13 +46,13 @@ export default defineTool({
     start: {
       desc: "Start an editor for the project with the addon enabled (visible unless headless), or connect to the running one (already_running). New assets are imported headless first.",
       params: { headless: z.boolean().optional() },
-      run: async ({ headless }: { headless?: boolean }, ctx) => startEditor(ctx, { headless: headless ?? false }),
+      run: async ({ headless }, ctx) => startEditor(ctx, { headless: headless ?? false }),
     },
     stop: {
-      desc: "Close the project's editor like its close button and wait until it is gone. Unsaved scenes need save or discard; force kills an editor that does not answer or quit.",
+      desc: "Close the project's editor like its close button and wait until it is gone. Use save for scenes, resources and project scripts. Discard applies to scenes and resources only. Resolve script conflicts in the editor first. force kills an editor that does not answer or quit.",
       params: { save: z.boolean().optional(), discard: z.boolean().optional(), force: z.boolean().optional() },
       example: { save: true },
-      run: async (a: { save?: boolean; discard?: boolean; force?: boolean }, ctx) => {
+      run: async (a, ctx) => {
         const { headless: _h, ...out } = await stopEditor(ctx, a);
         return out;
       },
@@ -55,7 +66,7 @@ export default defineTool({
         headless: z.boolean().optional(),
       },
       example: { save: true },
-      run: async (a: { save?: boolean; discard?: boolean; force?: boolean; headless?: boolean }, ctx) => {
+      run: async (a, ctx) => {
         const stopped = await stopEditor(ctx, a);
         const started = await startEditor(ctx, { headless: a.headless ?? stopped.headless ?? false });
         return {
@@ -63,6 +74,7 @@ export default defineTool({
           pid: started.pid,
           ...(stopped.pid ? { old_pid: stopped.pid } : {}),
           ...(stopped.saved ? { saved: stopped.saved } : {}),
+          ...(stopped.note ? { note: stopped.note } : {}),
         };
       },
     },
@@ -76,12 +88,26 @@ export default defineTool({
     },
     state: {
       params: {},
-      desc: "Open and unsaved scenes, current scene, main screen, selection, playing scene.",
-      editor: "editor.state",
+      desc: "Open and dirty scenes, unsaved_scripts, unsaved_resources, changed_on_disk, missing scene files, current scene, screen, selection and playing scene.",
+      run: async (_a, ctx) => {
+        const state = await ctx.editor.call<{ open: string[] } & Record<string, unknown>>("editor.state");
+        const missing = state.open.filter((path) => path.startsWith("res://") && !existsSync(ctx.project.abs(path)));
+        return missing.length ? { ...state, missing } : state;
+      },
+    },
+    dialog: {
+      desc: "List open dialogs, or press a listed button by id. Use title to disambiguate. Destructive actions require discard: true.",
+      params: { button: z.string().optional(), title: z.string().optional(), discard: z.boolean().optional() },
+      edits: true,
+      run: (args, ctx) => editorEdit(ctx, "editor.dialog", args),
     },
     open: {
       desc: "Open a scene, or switch to its tab if it is open.",
-      params: { scene: z.string() },
+      params: {
+        scene: z.string(),
+        reload: z.boolean().optional().describe("Reload from disk, discarding dirty edits only with discard: true"),
+        discard: z.boolean().optional(),
+      },
       editor: "editor.open",
     },
     close: {
@@ -91,17 +117,16 @@ export default defineTool({
     },
     save: {
       desc: "Save a scene open in the editor; lists other files written with it (also_saved). close: true closes it again if the agent opened it (4.5+).",
-      params: { scene, close: z.boolean().optional() },
+      params: { scene, overwrite: z.boolean().optional(), close: z.boolean().optional() },
       edits: true,
-      run: async (args: Record<string, unknown>, ctx) =>
-        saveAndRemember(ctx, "editor.save", args, [await sceneOrCurrent(ctx, args.scene as string | undefined)]),
+      run: async (args, ctx) => saveAndRemember(ctx, "editor.save", args, [await sceneOrCurrent(ctx, args.scene)]),
     },
     save_all: {
       desc: "Save every open scene; lists other files written with them (also_saved). close: true closes the scenes the agent opened (4.5+).",
-      params: { close: z.boolean().optional() },
+      params: { overwrite: z.boolean().optional(), close: z.boolean().optional() },
       edits: true,
-      run: async (args: Record<string, unknown>, ctx) =>
-        saveAndRemember(ctx, "editor.save_all", args, await ctx.unsavedScenes()),
+      run: async (args, ctx) =>
+        saveAndRemember(ctx, "editor.save_all", args, await ctx.editor.call<string[]>("files.may_save")),
     },
     select: {
       desc: "Select nodes in the scene tree (replaces the selection).",
@@ -131,7 +156,7 @@ export default defineTool({
       editor: "editor.script",
     },
     camera: {
-      desc: "Get or move the editor view. 2D: zoom (1 = 100%), center (Vector2) or node. 3D: node to focus, view top/bottom/left/right/front/rear or orthogonal/perspective. Returns the resulting zoom/center or camera transform.",
+      desc: "Get or move the editor view. 2D: zoom (1 = 100%), center (Vector2) or node. 3D: node to select and focus, view top/bottom/left/right/front/rear or orthogonal/perspective. Returns the resulting zoom/center or camera transform.",
       params: {
         target: z.enum(["window", "2d", "3d"]).optional().describe("2d or 3d; default the current main screen"),
         zoom: z.number().optional(),
@@ -150,29 +175,38 @@ export default defineTool({
     },
     redo: { params: {}, desc: "Redo the next action; returns its name.", editor: "editor.redo" },
     rescan: {
-      desc: "Rescan the filesystem: reload scripts changed on disk, then wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed.",
+      desc: "Rescan the filesystem: reload scripts changed on disk, then wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed; conflicts: scripts changed both on disk and in the script editor. For scripts alone godot_validate is enough.",
       params: {},
       run: async (_a, ctx) => {
         await touchStaleUidOwners(ctx);
         const result = await ctx.editor.call<Record<string, unknown>>("editor.rescan", {}, 310000);
         // Changed outside the server since the editor connected or the last rescan, and not loaded.
-        const listed = new Set([result.reloaded, result.imported].flatMap((list) => (Array.isArray(list) ? list : [])));
+        const listed = new Set(
+          [result.reloaded, result.imported, result.conflicts].flatMap((list) => (Array.isArray(list) ? list : [])),
+        );
         const changed = ctx.diskTimes
           .changed()
           .map((abs) => ctx.project.res(abs))
           .filter((path) => !listed.has(path));
-        if (!changed.length) return result;
-        return { ...result, changed: capped(changed, 50) };
+        const conflicts = Array.isArray(result.conflicts) ? (result.conflicts as string[]) : [];
+        return {
+          ...result,
+          ...(changed.length ? { changed: capped(changed, 50) } : {}),
+          ...(conflicts.length ? { warning: conflictWarning(conflicts) } : {}),
+        };
       },
     },
     screenshot: {
-      desc: "PNG of the editor window or its 2D/3D viewport (visible editor only), saved under .godot/mcp/out and fitted to max_size (default 1280, 0 = full).",
+      desc: "PNG of the editor window (includes rulers and 2D axes) or its 2D/3D viewport (visible editor only), saved under .godot/mcp/out and fitted to max_size (default 1280, 0 = full).",
       params: { target: z.enum(["window", "2d", "3d"]).optional(), max_size: z.number().optional() },
-      run: async (args: Record<string, unknown>, ctx) => {
-        const shot = await ctx.editor.call<{ path: string; width: number; height: number; source: string }>(
-          "editor.screenshot",
-          args,
-        );
+      run: async (args, ctx) => {
+        const shot = await ctx.editor.call<{
+          path: string;
+          width: number;
+          height: number;
+          source: string;
+          note?: string;
+        }>("editor.screenshot", args);
         const raw: RawResult = {
           content: [
             { type: "image", data: readFileSync(shot.path).toString("base64"), mimeType: "image/png" },
@@ -182,6 +216,7 @@ export default defineTool({
                 path: ctx.project.res(shot.path),
                 size: `${shot.width}x${shot.height}`,
                 source: shot.source,
+                ...(shot.note ? { note: shot.note } : {}),
               }),
             },
           ],
@@ -195,9 +230,14 @@ export default defineTool({
       editor: "editor.output",
     },
     errors: {
-      desc: "Errors and warnings logged by the editor after cursor `since` (Godot 4.5+).",
+      desc: "Errors and warnings logged by the editor after cursor `since` (Godot 4.5+); identical ones fold into one {text, count, per_second}.",
       params: { since: z.number().optional(), limit: z.number().optional() },
-      editor: "editor.errors",
+      run: async (args, ctx) => {
+        const { times, ...result } = await ctx.editor.call<
+          { lines: unknown[]; times?: number[] } & Record<string, unknown>
+        >("editor.errors", args);
+        return { ...result, lines: groupRepeats(result.lines.map((value, i) => ({ value, t: times?.[i] }))) };
+      },
     },
   },
 });

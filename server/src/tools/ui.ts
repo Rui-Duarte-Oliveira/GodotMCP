@@ -72,7 +72,11 @@ export default defineTool({
     },
     audit: {
       desc: "Lay the scene out at a window size (project stretch applied) and report off-screen Controls and partially overlapping siblings.",
-      params: { size: z.string().describe("WIDTHxHEIGHT, e.g. 1920x3240"), node: z.string().optional(), scene },
+      params: {
+        size: z.string().optional().describe("WIDTHxHEIGHT, default the project viewport size"),
+        node: z.string().optional(),
+        scene,
+      },
       example: { size: "1920x3240" },
       editor: "ui.audit",
     },

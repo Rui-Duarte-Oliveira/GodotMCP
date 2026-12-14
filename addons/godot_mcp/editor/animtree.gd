@@ -5,6 +5,7 @@ extends RefCounted
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
+const McpBlendPoints := preload("res://addons/godot_mcp/editor/content/blend_points.gd")
 
 const SWITCH := ["immediate", "sync", "at_end"]
 const ADVANCE := ["disabled", "enabled", "auto"]
@@ -52,12 +53,18 @@ func read(p: Dictionary) -> Variant:
 			nodes[name] = _summary(bt.get_node(name), bt.get_node_position(name))
 		out.nodes = nodes
 		out.connections = _connections(bt)
+	elif _is_blend_space(graph):
+		out.points = McpBlendPoints.read(ctx, graph)
 	else:
 		out.properties = Common.props(ctx, graph)
 	return out
 
 
 func set_root(p: Dictionary) -> Variant:
+	if p.has("path"):
+		return ctx.err(
+			'A file is its own root; create the file with godot_resource create {type: "AnimationNodeBlendSpace1D"}.'
+		)
 	var tree: Variant = _tree(p)
 	if ctx.is_err(tree):
 		return tree
@@ -80,6 +87,13 @@ func add(p: Dictionary) -> Variant:
 	if ctx.is_err(g):
 		return g
 	var graph: AnimationRootNode = g.graph
+	if _is_blend_space(graph):
+		var point: Variant = _new_node(str(p.get("type", "Animation")))
+		if ctx.is_err(point):
+			return point
+		if not point is AnimationRootNode:
+			return ctx.err("A blend point plays an Animation, BlendSpace, BlendTree or StateMachine.")
+		return McpBlendPoints.add(ctx, g, p, point)
 	var name := str(p.get("name", ""))
 	var bad: Variant = _check_new_node(graph, name)
 	if ctx.is_err(bad):
@@ -110,7 +124,7 @@ func add(p: Dictionary) -> Variant:
 	ur.add_do_method(graph, "add_node", name, made, pos)
 	ur.add_undo_method(graph, "remove_node", name)
 	ur.add_do_reference(made)
-	ctx.commit(ctx.current_scene_path())
+	ctx.commit(g.file)
 	return {"added": name, "type": _short(made)}
 
 
@@ -119,6 +133,8 @@ func remove(p: Dictionary) -> Variant:
 	if ctx.is_err(g):
 		return g
 	var graph: AnimationRootNode = g.graph
+	if _is_blend_space(graph):
+		return McpBlendPoints.remove(ctx, g, str(p.get("name", "")))
 	var name := str(p.get("name", ""))
 	if (
 		not (graph is AnimationNodeStateMachine or graph is AnimationNodeBlendTree)
@@ -145,7 +161,7 @@ func remove(p: Dictionary) -> Variant:
 		self, "_restore_node", graph, name, node, graph.get_node_position(name), links
 	)
 	ur.add_undo_reference(node)
-	ctx.commit(ctx.current_scene_path())
+	ctx.commit(g.file)
 	return {"removed": name}
 
 
@@ -162,7 +178,7 @@ func connect_nodes(p: Dictionary) -> Variant:
 		if not graph.has_method("has_node") or not graph.has_node(n):
 			return ctx.err('No node "%s" in this graph; see action "read".' % n)
 	if graph is AnimationNodeStateMachine:
-		return _connect_states(g.tree, graph, from, to, p)
+		return _connect_states(g, graph, from, to, p)
 	var bt: AnimationNodeBlendTree = graph
 	var port := int(p.get("port", 0))
 	var target: AnimationNode = bt.get_node(to)
@@ -183,7 +199,7 @@ func connect_nodes(p: Dictionary) -> Variant:
 	for c in _connections(bt):
 		if c.to == to and c.port == port:
 			ur.add_undo_method(bt, "connect_node", to, port, c.from)
-	ctx.commit(ctx.current_scene_path())
+	ctx.commit(g.file)
 	return {"connected": "%s -> %s:%d" % [from, to, port]}
 
 
@@ -201,7 +217,7 @@ func disconnect_nodes(p: Dictionary) -> Variant:
 				var ur := ctx.begin("remove transition %s -> %s" % [from, to], g.tree)
 				ur.add_do_method(sm, "remove_transition", from, to)
 				ur.add_undo_method(sm, "add_transition", from, to, sm.get_transition(i))
-				ctx.commit(ctx.current_scene_path())
+				ctx.commit(g.file)
 				return {"disconnected": "%s -> %s" % [from, to]}
 		return ctx.err('No transition %s -> %s; see action "read".' % [from, to])
 	if not graph is AnimationNodeBlendTree:
@@ -212,7 +228,7 @@ func disconnect_nodes(p: Dictionary) -> Variant:
 			var ur := ctx.begin("disconnect %s:%d" % [to, port], g.tree)
 			ur.add_do_method(graph, "disconnect_node", to, port)
 			ur.add_undo_method(graph, "connect_node", to, port, c.from)
-			ctx.commit(ctx.current_scene_path())
+			ctx.commit(g.file)
 			return {"disconnected": "%s -> %s:%d" % [c.from, to, port]}
 	return ctx.err("Input %d of %s is not connected." % [port, to])
 
@@ -281,7 +297,7 @@ func _restore_node(
 
 
 func _connect_states(
-	tree: AnimationTree, sm: AnimationNodeStateMachine, from: String, to: String, p: Dictionary
+	g: Dictionary, sm: AnimationNodeStateMachine, from: String, to: String, p: Dictionary
 ) -> Variant:
 	var exists := sm.has_transition(from, to)
 	var tr: AnimationNodeStateMachineTransition = null
@@ -306,7 +322,7 @@ func _connect_states(
 		values.advance_expression = str(p.expression)
 	if p.has("xfade"):
 		values.xfade_time = float(p.xfade)
-	var ur := ctx.begin("transition %s -> %s" % [from, to], tree)
+	var ur := ctx.begin("transition %s -> %s" % [from, to], g.tree)
 	if exists:
 		Common.add_props(ur, tr, values)
 	else:
@@ -315,11 +331,15 @@ func _connect_states(
 		ur.add_do_method(sm, "add_transition", from, to, tr)
 		ur.add_undo_method(sm, "remove_transition", from, to)
 		ur.add_do_reference(tr)
-	ctx.commit(ctx.current_scene_path())
+	ctx.commit(g.file)
 	return {"changed" if exists else "connected": "%s -> %s" % [from, to]}
 
 
 func _tree(p: Dictionary) -> Variant:
+	if p.has("path"):
+		return ctx.err("Parameters belong to a running AnimationTree; pass node, not path.")
+	if not p.has("node"):
+		return ctx.err("Pass node: the AnimationTree, or path: a .tres holding an AnimationTree root.")
 	var n: Variant = ctx.target_node(p)
 	if ctx.is_err(n):
 		return n
@@ -328,20 +348,46 @@ func _tree(p: Dictionary) -> Variant:
 	return n
 
 
-## The graph at `parent` ("" is the tree root; "Move/Blend" descends by node names).
+## The graph at `parent` ("" is the root; "Move/Blend" descends by node names) of the tree
+## `node` or the resource file `path`: {tree (undo history), graph, file}.
 func _graph(p: Dictionary) -> Variant:
-	var tree: Variant = _tree(p)
-	if ctx.is_err(tree):
-		return tree
-	var graph: AnimationNode = tree.tree_root
-	if graph == null:
-		return ctx.err('%s has no tree_root; set one with action "root".' % p.node)
+	var graph: AnimationNode = null
+	var holder: Object = null
+	var file := ctx.current_scene_path()
+	if p.has("path"):
+		if p.has("node"):
+			return ctx.err("Pass node (an AnimationTree) or path (a .tres), not both.")
+		var t: Variant = Common.target(ctx, {"path": p.path})
+		if ctx.is_err(t):
+			return t
+		if not t.res is AnimationRootNode:
+			return ctx.err(
+				(
+					"%s holds a %s, not a StateMachine, BlendTree or BlendSpace1D/2D."
+					% [t.label, t.res.get_class()]
+				)
+			)
+		graph = t.res
+		holder = t.res
+		file = t.label
+	else:
+		var tree: Variant = _tree(p)
+		if ctx.is_err(tree):
+			return tree
+		graph = tree.tree_root
+		if graph == null:
+			return ctx.err('%s has no tree_root; set one with action "root".' % p.node)
+		holder = tree
 	var path := str(p.get("parent", ""))
 	for part in path.split("/", false):
 		if not graph.has_method("has_node") or not graph.has_node(part):
 			return ctx.err('No node "%s" under %s; see action "read".' % [part, path])
 		graph = graph.get_node(part)
-	return {"tree": tree, "graph": graph}
+	return {"tree": holder, "graph": graph, "file": file}
+
+
+func _is_blend_space(graph: Object) -> bool:
+	return graph is AnimationNodeBlendSpace1D or graph is AnimationNodeBlendSpace2D
 
 
 ## Node names from storage properties ("states/<name>/node"), which also works on Godot 4.4.

@@ -8,12 +8,13 @@ export default defineTool({
     "Your working session in the editor (indicator, finish toast, file backups). It starts by itself and ends after idle_seconds.",
   actions: {
     status: {
-      desc: "Session id, age, files written (also by earlier sessions of this server), pause state, and what the editor shows.",
+      desc: "Session ID, age, pause state and editor status. files lists paths written or removed, including both ends of a move, for this and earlier sessions. outside lists changes the server did not back up and cannot revert.",
       params: {},
       run: async (_args, ctx) => ({
         session: ctx.session.active ? ctx.session.id : null,
         seconds: ctx.session.active ? Math.round((Date.now() - ctx.session.startedAt) / 1000) : 0,
         files: [...ctx.session.written],
+        ...ctx.session.outside(),
         ...(ctx.session.earlier() ? { earlier: ctx.session.earlier() } : {}),
         paused: ctx.paused,
         // Asking the editor would itself count as activity; only report it when already connected.
@@ -21,14 +22,15 @@ export default defineTool({
       }),
     },
     end: {
-      desc: "End the session now: input it holds or blocks in games is let go, and the editor shows the finish toast. Lists its files and those of earlier sessions of this server (each ends after idle_seconds).",
+      desc: "Release held or blocked input and show the finish toast. Lists session files, outside edits and file counts for earlier sessions.",
       // A session that already ended (idle) still reports the sessions before it.
       params: {},
-      run: async (_args, ctx) =>
-        (await ctx.session.end("explicit")) ?? {
-          session: null,
-          ...(ctx.session.earlier() ? { earlier: ctx.session.earlier() } : {}),
-        },
+      run: async (_args, ctx) => {
+        const ended = await ctx.session.end("explicit");
+        if (ended) return ended;
+        const earlier = ctx.session.earlierCounts();
+        return { session: null, ...(earlier ? { earlier } : {}) };
+      },
     },
     revert: {
       desc: "Restore every file this session (or the given one, e.g. an earlier one from status) wrote or deleted, from .godot/mcp/backup. Refuses files changed since the session wrote them unless force.",
@@ -37,7 +39,7 @@ export default defineTool({
         force: z.boolean().optional().describe("Also discard changes made after the session wrote a file"),
       },
       edits: true,
-      run: async ({ session, force }: { session?: string; force?: boolean }, ctx) => ctx.files.revert(session, force),
+      run: async ({ session, force }, ctx) => ctx.files.revert(session, force),
     },
   },
 });

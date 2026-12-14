@@ -25,6 +25,7 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
   const byName = new Map(tools.map((t) => [t.name, t]));
   const listed = tools.map((t) => ({ name: t.name, description: description(t), inputSchema: inputSchema(t) }));
 
+  let announced = new Set<string>();
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const tool = byName.get(request.params.name);
@@ -34,6 +35,8 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
     if (ctx.session.active) ctx.session.touch();
     const token = request.params._meta?.progressToken;
     const scope = {
+      usedEditor: false,
+      warnings: [] as string[],
       signal: extra.signal,
       progress: (progress: number, total?: number, message?: string) => {
         if (token === undefined) return;
@@ -45,15 +48,31 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
           .catch(() => {});
       },
     };
+    let result: ReturnType<typeof toResult>;
     try {
-      return toResult(
+      result = toResult(
         await callScope.run(scope, () => ctx.session.during(() => callTool(tool, request.params.arguments ?? {}, ctx))),
       );
     } catch (error) {
-      if (error instanceof ToolError) return errorResult(error.message);
-      log(`${tool.name}: ${(error as Error).stack ?? String(error)}`);
-      return errorResult(`Internal error in ${tool.name}: ${(error as Error).message}`);
+      if (error instanceof ToolError) result = errorResult(error.message);
+      else {
+        log(`${tool.name}: ${(error as Error).stack ?? String(error)}`);
+        result = errorResult(`Internal error in ${tool.name}: ${(error as Error).message}`);
+      }
     }
+    for (const warning of scope.warnings) result.content.push({ type: "text", text: `Warning: ${warning}` });
+    if (scope.usedEditor && ctx.editor.connected) {
+      const ping = await ctx.editor.ping(500, true);
+      if (ping) {
+        const dialogs = ping.dialogs ?? [];
+        const fresh = dialogs.filter((d) => !announced.has(JSON.stringify(d)));
+        announced = new Set(dialogs.map((d) => JSON.stringify(d)));
+        if (fresh.length && !(tool.name === "godot_editor" && request.params.arguments?.action === "dialog")) {
+          result.content.push({ type: "text", text: "Editor dialog: " + JSON.stringify(fresh).slice(0, 800) });
+        }
+      }
+    }
+    return result;
   });
   return server;
 }

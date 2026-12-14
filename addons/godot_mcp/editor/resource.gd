@@ -4,8 +4,155 @@ extends RefCounted
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
+const McpResourceDiff := preload("res://addons/godot_mcp/editor/content/resource_diff.gd")
 
 var ctx: McpContext
+# Each file has its own saved position, even when several share one undo action.
+var _edits := {}
+var _next_edit := 0
+
+
+func setup() -> void:
+	ctx.plugin.resource_saved.connect(_on_saved)
+	EditorInterface.get_resource_filesystem().resources_reload.connect(_on_reload)
+	ctx.plugin.scene_saved.connect(_after_scene_save, CONNECT_DEFERRED)
+
+
+func teardown() -> void:
+	ctx.plugin.resource_saved.disconnect(_on_saved)
+	EditorInterface.get_resource_filesystem().resources_reload.disconnect(_on_reload)
+	ctx.plugin.scene_saved.disconnect(_after_scene_save)
+
+
+## ResourceSaver leaves Godot's global undo history marked dirty even after a verified save.
+## Only retire an MCP-only history on quit, once every edit is saved or explicitly discarded.
+func prepare_quit(_p: Dictionary) -> void:
+	if _edits.is_empty():
+		return
+	var ur := ctx.plugin.get_undo_redo()
+	var history := ur.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
+	for i in history.get_history_count():
+		if not history.get_action_name(i).begins_with("MCP: "):
+			return
+	ur.clear_history(EditorUndoRedoManager.GLOBAL_HISTORY, false)
+
+
+func track_edit(p: Dictionary) -> void:
+	var path := str(p.path)
+	if not _edits.has(path):
+		# A stale cached copy can predate our first edit. A later scene save can flush it.
+		_edits[path] = {"current": 0, "saved": 0, "disk": _matching_hash(path, load(path))}
+	var ur := ctx.plugin.get_undo_redo()
+	_next_edit += 1
+	ur.add_do_method(self, "_set_edit", path, _next_edit)
+	ur.add_undo_method(self, "_set_edit", path, _edits[path].current)
+
+
+func _set_edit(path: String, edit: int) -> void:
+	var state: Dictionary = _edits[path]
+	state.current = edit
+	state.erase("values")
+	# Undo can reach the old saved version after another writer replaced the file.
+	if edit == state.saved and state.disk != FileAccess.get_sha256(path):
+		state.saved = -1
+	if edit == state.saved or not ResourceLoader.has_cached(path):
+		return
+	var res: Resource = load(path)
+	var values := {}
+	for info: Dictionary in res.get_property_list():
+		if int(info.usage) & PROPERTY_USAGE_STORAGE and not str(info.name) in ["script", "resource_path"]:
+			values[info.name] = res.get(info.name)
+	state.values = values
+
+
+## On window focus Godot reloads the same object before notifying plugins. Put the live
+## properties back without changing the file or the undo position.
+func _on_reload(paths: PackedStringArray) -> void:
+	for path in paths:
+		if not _edits.has(path):
+			continue
+		var state: Dictionary = _edits[path]
+		if state.current == state.saved:
+			reloaded({"path": path})
+		elif state.has("values") and ResourceLoader.has_cached(path):
+			var res: Resource = load(path)
+			for key in state.values:
+				res.set(key, state.values[key])
+			res.emit_changed()
+
+
+func _on_saved(res: Resource, digest: String = "") -> void:
+	var path := res.resource_path
+	if _edits.has(path):
+		_edits[path].erase("values")
+		_edits[path].saved = _edits[path].current
+		_edits[path].disk = digest if not digest.is_empty() else FileAccess.get_sha256(path)
+
+
+## Godot writes edited resources alongside a scene without emitting resource_saved.
+## A file changed by someone else must still match the live copy to count as saved.
+func _after_scene_save(_scene: String) -> void:
+	for path: String in unsaved({}):
+		if not FileAccess.file_exists(path) or not ResourceLoader.has_cached(path):
+			continue
+		var live: Resource = load(path)
+		var digest := _matching_hash(path, live)
+		if not digest.is_empty():
+			_on_saved(live, digest)
+
+
+func _matching_hash(path: String, live: Resource) -> String:
+	var digest := FileAccess.get_sha256(path)
+	if digest.is_empty():
+		return ""
+	var disk := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if McpResourceDiff.new().matches(disk, live) and FileAccess.get_sha256(path) == digest:
+		return digest
+	return ""
+
+
+func unsaved(_p: Dictionary) -> Array:
+	var paths: Array = []
+	for path: String in _edits:
+		if _edits[path].current != _edits[path].saved:
+			paths.append(path)
+	return paths
+
+
+func conflicts(p: Dictionary) -> Array:
+	var paths: Array = []
+	for path: String in unsaved({}):
+		var digest: String = _edits[path].disk
+		# The first edit may have found unsaved Inspector changes, not an outside write.
+		if digest.is_empty():
+			if not p.get("disk_only", false):
+				paths.append(path)
+		elif digest != FileAccess.get_sha256(path):
+			paths.append(path)
+	return paths
+
+
+func _refuse_save(path: String, changed: bool) -> Dictionary:
+	var reason := "changed on disk" if changed else "differs from disk"
+	return ctx.err(
+		(
+			"%s %s; use godot_resource read {reload: true, discard: true} to keep the file"
+			+ " or save {overwrite: true} to keep the editor copy."
+		)
+		% [path, reason]
+	)
+
+
+func check_save(p: Dictionary) -> Dictionary:
+	for path: String in conflicts({}):
+		if not p.has("path") or path == p.path:
+			return _refuse_save(path, not _edits[path].disk.is_empty())
+	return {}
+
+
+func reloaded(p: Dictionary) -> void:
+	if _edits.has(p.path):
+		_edits[p.path].disk = FileAccess.get_sha256(p.path)
 
 
 ## A new resource of `type` (built-in class or class_name) with `values` set. Shared with the
@@ -23,6 +170,12 @@ static func make(c: Object, type: String, values: Dictionary) -> Variant:
 
 func methods() -> Dictionary:
 	return {
+		"resource.prepare_quit": prepare_quit,
+		"resource.track_edit": track_edit,
+		"resource.unsaved": unsaved,
+		"resource.conflicts": conflicts,
+		"resource.check_save": check_save,
+		"resource.reloaded": reloaded,
 		"resource.read": read,
 		"resource.create": create,
 		"resource.edit": edit,
@@ -33,6 +186,22 @@ func methods() -> Dictionary:
 
 
 func read(p: Dictionary) -> Variant:
+	var path := ctx.normalize_path(str(p.get("path", "")))
+	var file := path.get_extension() in ["tres", "res"] and not p.has("property")
+	if p.get("reload", false):
+		if not file:
+			return ctx.err("Pass the path of a .tres or .res to reload.")
+		var disk := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+		if disk == null:
+			return ctx.err("Cannot load %s; fix the file before reloading." % path)
+		if ResourceLoader.has_cached(path) and not p.get("discard", false):
+			if unsaved({}).has(path) or not McpResourceDiff.new().matches(disk, load(path)):
+				return ctx.err(
+					"%s has live changes; save them first or pass discard: true." % path
+				)
+		var fresh := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+		if fresh == null:
+			return ctx.err("Cannot reload %s; check the Output panel." % path)
 	var t: Variant = Common.target(ctx, p)
 	if ctx.is_err(t):
 		return t
@@ -43,29 +212,83 @@ func read(p: Dictionary) -> Variant:
 		var name := str(script.get_global_name())
 		out.script = name if not name.is_empty() else script.resource_path
 	out.properties = Common.props(ctx, res, bool(p.get("verbose", false)))
+	# A live read only acknowledges disk bytes if that is what the agent actually saw.
+	if file:
+		var digest := _matching_hash(path, res)
+		var pending := unsaved({}).has(path)
+		if not digest.is_empty():
+			if p.get("reload", false) or not pending:
+				_on_saved(res, digest)
+			out._read = [path, digest]
+		elif p.get("reload", false):
+			return ctx.err(
+				"Could not verify the reload of %s; compare with godot_resource diff." % path
+			)
+		elif not pending or conflicts({}).has(path):
+			out._read = [path, null]
+			out.warning = "%s differs from disk; compare with godot_resource diff before saving." % path
 	return out
 
 
-## Saves a new resource file as one undo step (undo deletes the file), so a failed batch leaves
-## no file behind. The server backs the path up first (ctx.check_saves).
+## Saves a new resource file as one undo step (undo deletes the file, or with `replace` saves the
+## old resource back), so a failed batch leaves no file behind. The server backs the path up first
+## (ctx.check_saves).
 func create(p: Dictionary) -> Variant:
 	var path := ctx.normalize_path(str(p.path))
-	if FileAccess.file_exists(path):
-		return ctx.err('%s already exists; change it with action "edit".' % path)
+	var replace := FileAccess.file_exists(path)
+	var refused: Variant = refuse_existing(ctx, path, bool(p.get("replace", false)))
+	if ctx.is_err(refused):
+		return refused
+	if replace and unsaved({}).has(path):
+		return ctx.err("%s has unsaved edits; save or undo them before replacing it." % path)
 	var made: Variant = make(ctx, str(p.type), p.get("values", {}))
 	if ctx.is_err(made):
 		return made
-	var refused := ctx.check_saves([path])
-	if not refused.is_empty():
-		return refused
-	var e: Variant = Common.save(ctx, made, path)
+	var old: Resource = load(path) if replace and ResourceLoader.exists(path) else null
+	if replace and old == null:
+		return ctx.err("Cannot load %s for undo; repair it before replacing it." % path)
+	var backup := ctx.check_saves([path])
+	if not backup.is_empty():
+		return backup
+	var uid := Common.file_uid(path) if replace else ResourceUID.INVALID_ID
+	var e: Variant = Common.save(ctx, made, path, uid)
 	if ctx.is_err(e):
 		return e
-	var ur := ctx.begin("create %s" % path)
-	ur.add_do_method(self, "_save_new", made, path)
-	ur.add_undo_method(self, "_delete_new", path)
+	_on_saved(made)
+	var ur := ctx.begin(("replace %s" if replace else "create %s") % path)
+	ur.add_do_method(self, "_save_new", made, path, uid)
+	if old != null:
+		ur.add_undo_method(self, "_save_new", old, path, uid)
+		ur.add_undo_reference(old)
+	else:
+		ur.add_undo_method(self, "_delete_new", path)
 	ctx.commit(path, false)
-	return {"created": path, "type": str(p.type)}
+	return created(ctx, made, path, str(p.type), replace, bool(p.get("verbose", false)))
+
+
+## Refuses an existing `path` unless `replace`. Returns null or an error.
+static func refuse_existing(c: Object, path: String, replace: bool) -> Variant:
+	if FileAccess.file_exists(path) and not replace:
+		return c.err(
+			(
+				'%s already exists; change it with action "edit", or pass replace: true to rewrite'
+				+ " it, keeping its uid."
+			)
+			% path
+		)
+	return null
+
+
+## Result of create, shared with core/headless.gd.
+static func created(
+	c: Object, made: Resource, path: String, type: String, replaced: bool, verbose: bool
+) -> Dictionary:
+	var out := {"created": path, "type": type}
+	if replaced:
+		out.replaced = true
+	if verbose:
+		out.properties = Common.props(c, made)
+	return out
 
 
 func edit(p: Dictionary) -> Variant:
@@ -88,11 +311,12 @@ func edit(p: Dictionary) -> Variant:
 	var holder: Object = _context(p, res)
 	var ur := ctx.begin("edit %s" % t.label, holder)
 	Common.add_props(ur, res, parsed)
-	ctx.commit(_file_of(holder if holder is Resource else res))
+	var file := _file_of(holder if holder is Resource else res)
+	ctx.commit(file)
 	var changed: Array = parsed.keys().map(
 		func(prop: String) -> String: return "%s:%s" % [t.label, prop]
 	)
-	return {"changed": changed, "saved": false}
+	return _edited(p, changed, file)
 
 
 ## Saves a resource file; a scene path saves that open scene (with its built-in resources).
@@ -101,18 +325,25 @@ func save(p: Dictionary) -> Variant:
 	if path.get_extension() in ["tscn", "scn"]:
 		if not ctx.open_scene_paths().has(path):
 			return ctx.err("%s is not open in the editor; nothing to save." % path)
-		if ctx.current_scene_path() != path:
-			EditorInterface.open_scene_from_path(path)
-		var err: Error = EditorInterface.save_scene()
-		if err != OK:
-			return ctx.err("Could not save %s (%s)." % [path, error_string(err)])
-		return {"saved": path}
+		return await ctx.server.methods["editor.save"].call(
+			{"scene": path, "overwrite": p.get("overwrite", false)}
+		)
 	if not ResourceLoader.exists(path):
 		return ctx.err("Resource %s does not exist; create it first." % path)
 	var res: Resource = load(path)
+	if res == null:
+		return ctx.err("Cannot load %s; fix the file before saving." % path)
+	if not p.get("overwrite", false):
+		if unsaved({}).has(path):
+			var conflict := check_save({"path": path})
+			if ctx.is_err(conflict):
+				return conflict
+		elif _matching_hash(path, res).is_empty():
+			return _refuse_save(path, false)
 	var e: Variant = Common.save(ctx, res, path)
 	if ctx.is_err(e):
 		return e
+	_on_saved(res)
 	return {"saved": path}
 
 
@@ -132,25 +363,58 @@ func duplicate(p: Dictionary) -> Variant:
 
 
 func diff(p: Dictionary) -> Variant:
+	for key in ["path", "to"]:
+		if p.has(key) and ctx.normalize_path(str(p[key])).get_extension() in ["tscn", "scn"]:
+			return ctx.err(
+				"Use godot_scene diff for saved scenes or godot_scene read for the live tree."
+			)
 	var a: Variant = Common.target(ctx, p)
 	if ctx.is_err(a):
 		return a
-	var b: Variant = Common.target(ctx, {"path": p.get("to", "")})
+	var b: Variant = Common.target(ctx, {"path": p.get("to", "")}) if p.has("to") else _on_disk(p)
 	if ctx.is_err(b):
 		return b
-	var changes := {}
-	_diff(a.res, b.res, "", changes, 0)
-	var out := {"same": changes.is_empty()}
+	if not p.has("to"):
+		# Disk first: the changes read [on disk, live].
+		var live: Variant = a
+		a = b
+		b = live
+	var comparison := McpResourceDiff.new()
+	var out := {"same": comparison.matches(a.res, b.res)}
 	if a.res.get_class() != b.res.get_class():
 		out.type = [a.res.get_class(), b.res.get_class()]
-		out.same = false
-	if not changes.is_empty():
-		out.changes = changes
+	if not comparison.changes.is_empty():
+		out.changes = {}
+		for path in comparison.changes:
+			var values: Array = comparison.changes[path]
+			out.changes[path] = values.map(_display)
 	return out
 
 
-func _save_new(res: Resource, path: String) -> void:
-	Common.save(ctx, res, path)
+func _display(value: Variant) -> Variant:
+	return Common.summary(value) if McpResourceDiff.builtin(value) else ctx.out(value)
+
+
+## The file at `path` as saved on disk (not the editor's live copy), descending into `property`.
+func _on_disk(p: Dictionary) -> Variant:
+	if not p.has("path"):
+		return ctx.err("Pass to: the resource to compare with, or path alone to compare with disk.")
+	var path := ctx.normalize_path(str(p.path))
+	var disk: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if disk == null:
+		return ctx.err("%s failed to load from disk; check it with godot_validate." % path)
+	var prop := str(p.get("property", ""))
+	if not prop.is_empty():
+		var sub: Variant = disk.get(prop)
+		if not sub is Resource:
+			return ctx.err("%s:%s holds no resource on disk; compare after saving." % [path, prop])
+		disk = sub
+	return {"res": disk, "label": path}
+
+
+func _save_new(res: Resource, path: String, uid: int = ResourceUID.INVALID_ID) -> void:
+	if not ctx.is_err(Common.save(ctx, res, path, uid)):
+		_on_saved(res)
 
 
 func _delete_new(path: String) -> void:
@@ -188,30 +452,17 @@ func _create_in(p: Dictionary, obj: Object, label: String) -> Variant:
 	ur.add_do_property(obj, prop, made)
 	ur.add_do_reference(made)
 	ur.add_undo_property(obj, prop, null)
-	ctx.commit(_file_of(holder if holder is Resource else made))
-	return {"changed": ["%s:%s" % [label, prop]], "saved": false}
+	var file := _file_of(holder if holder is Resource else made)
+	ctx.commit(file)
+	return _edited(p, ["%s:%s" % [label, prop]], file)
 
 
-func _diff(a: Object, b: Object, prefix: String, out: Dictionary, depth: int) -> void:
-	var names := {}
-	for obj in [a, b]:
-		for info in obj.get_property_list():
-			if int(info.usage) & PROPERTY_USAGE_STORAGE and not str(info.name) in Common.SKIP_PROPS:
-				names[str(info.name)] = true
-	for name in names:
-		var va: Variant = a.get(name) if Common.has_property(a, name) else null
-		var vb: Variant = b.get(name) if Common.has_property(b, name) else null
-		if _builtin(va) and _builtin(vb) and va.get_class() == vb.get_class() and depth < 3:
-			_diff(va, vb, prefix + name + "/", out, depth + 1)
-			continue
-		var ta: Variant = Common.summary(va) if _builtin(va) else ctx.out(va)
-		var tb: Variant = Common.summary(vb) if _builtin(vb) else ctx.out(vb)
-		if ta != tb:
-			out[prefix + name] = [ta, tb]
-
-
-func _builtin(v: Variant) -> bool:
-	return v is Resource and (v.resource_path.is_empty() or v.resource_path.contains("::"))
+## Defer saving until the whole batch has succeeded.
+func _edited(p: Dictionary, changed: Array, file: String) -> Dictionary:
+	var out := {"changed": changed, "saved": false}
+	if p.get("save", false):
+		out._save = file
+	return out
 
 
 ## Undo history: the scene for node-held resources, else the file. A sub-resource (`property`)

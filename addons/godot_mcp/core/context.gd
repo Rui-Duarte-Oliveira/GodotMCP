@@ -70,9 +70,19 @@ func commit(file: String = "", execute: bool = true) -> void:
 		)
 		if not _batch_versions.has(id):
 			_batch_versions[id] = ur.get_history_undo_redo(id).get_version()
+	if execute and file.get_extension() in ["tres", "res"] and not saves_backed_up.has(file):
+		server.methods["resource.track_edit"].call({"path": file})
 	ur.commit_action(execute)
 	if session != null:
 		session.count_edit(file if not file.is_empty() else current_scene_path())
+
+
+## Call before the editor saves the scenes `paths`. Returns {}, or an error naming one that changed
+## on disk since the editor loaded it, unless `params.overwrite`.
+func check_scene_save(paths: Array, params: Dictionary) -> Dictionary:
+	return server.methods["files.check_save"].call(
+		{"paths": paths, "overwrite": params.get("overwrite", false)}
+	)
 
 
 ## Call before an edit that also writes other resource files (ResourceSaver) changes anything.
@@ -148,6 +158,22 @@ func open_scene_paths() -> PackedStringArray:
 		if root != null:
 			out.append(root.scene_file_path)
 	return out
+
+
+## Reloads the open scene `path` from disk, dropping its unsaved edits. Returns false if the editor
+## did not: before Godot 4.7 it ignores a reload while it still switches tabs, also for another one.
+func reload_tab(path: String) -> bool:
+	var closed: Array[String] = []
+	var collect := func(scene: String) -> void: closed.append(scene)
+	# A reload closes the tab and opens it again.
+	plugin.scene_closed.connect(collect)
+	for i in 30:
+		EditorInterface.reload_scene_from_path(path)
+		if closed.has(path):
+			break
+		await plugin.get_tree().process_frame
+	plugin.scene_closed.disconnect(collect)
+	return closed.has(path)
 
 
 ## Root of a scene, opening it in the editor if needed. `path` empty: the current scene.

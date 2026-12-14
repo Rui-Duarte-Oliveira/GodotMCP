@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { editorEdit, savingAlong } from "../editor/saving.ts";
+import { editorEdit, saveFiles } from "../editor/saving.ts";
 import { resourceScript } from "../content/scaffold.ts";
 import { fail } from "../errors.ts";
+import { parseGodotJson } from "../godot-text.ts";
+import { pathList } from "../project/deps.ts";
 import type { Ctx } from "../context.ts";
 import { runToEnd } from "../procs.ts";
 import { defineTool } from "./registry.ts";
@@ -41,7 +43,7 @@ const HEADLESS = "addons/godot_mcp/core/headless.gd";
  */
 async function createHeadless(
   ctx: Ctx,
-  args: { path: string; type: string; values?: Record<string, unknown> },
+  args: { path: string; type: string; values?: Record<string, unknown>; replace?: boolean; verbose?: boolean },
 ): Promise<unknown> {
   if (!existsSync(join(ctx.project.root, HEADLESS)))
     fail("The godot_mcp addon is not in this project; install it with `godot-mcp install`, or start the editor.");
@@ -49,62 +51,98 @@ async function createHeadless(
   mkdirSync(ctx.project.mcpDir, { recursive: true });
   const params = join(ctx.project.mcpDir, `create-${randomBytes(4).toString("hex")}.json`);
   writeFileSync(params, JSON.stringify({ ...args, path }));
-  const run = await ctx.files
-    .viaEditor([path], () =>
-      runToEnd(ctx.godotBin(), ["--headless", "--path", ctx.project.root, "-s", `res://${HEADLESS}`, "--", params], {
-        cwd: ctx.project.root,
-        env: { ...process.env, GODOT_MCP_WORKER: "1" },
-        timeoutMs: 120000,
-      }),
-    )
+  return ctx.files
+    .viaEditor([path], async () => {
+      const run = await runToEnd(
+        ctx.godotBin(),
+        ["--headless", "--path", ctx.project.root, "-s", `res://${HEADLESS}`, "--", params],
+        {
+          cwd: ctx.project.root,
+          env: { ...process.env, GODOT_MCP_WORKER: "1" },
+          timeoutMs: 120000,
+        },
+      );
+      const line = /^@@MCP-RESULT ([^\r\n]*)/m.exec(run.stdout)?.[1];
+      if (!line)
+        fail(
+          `Godot did not finish creating ${path} (exit ${run.code}): ${run.stderr.trim().split("\n").at(-1) ?? "no output"}`,
+        );
+      const result = parseGodotJson(line) as { _error?: string };
+      if (result._error) fail(result._error);
+      return result;
+    })
     .finally(() => rmSync(params, { force: true }));
-  const line = /^@@MCP-RESULT (.*)$/m.exec(run.stdout)?.[1];
-  if (!line)
-    fail(
-      `Godot did not finish creating ${path} (exit ${run.code}): ${run.stderr.trim().split("\n").at(-1) ?? "no output"}`,
-    );
-  const result = JSON.parse(line) as { _error?: string };
-  if (result._error) fail(result._error);
-  return result;
 }
 
 export default defineTool({
   name: "godot_resource",
   toolset: "content",
-  summary: "Resources (.tres): read/create/edit/save, duplicate, scaffold a custom Resource class, diff.",
+  summary:
+    'Resources (.tres). create saves, edit saves with save: true, save takes paths. Values accept GDScript literals like Color(1, 0, 0) and [preload("res://item.tres")].',
   actions: {
+    preview: {
+      desc: "Render a texture, mesh, material or scene as a PNG in the editor. Meshes, materials and scenes require a visible editor.",
+      params: { path, max_size: z.number().int().min(64).max(2048).optional() },
+      run: async (a, ctx) => {
+        const shot = await ctx.editor.call<{ path: string; width: number; height: number }>("resource.preview", {
+          ...a,
+          path: ctx.project.normalize(a.path),
+        });
+        return {
+          content: [
+            { type: "image", mimeType: "image/png", data: readFileSync(ctx.project.abs(shot.path)).toString("base64") },
+            { type: "text", text: JSON.stringify(shot) },
+          ],
+        };
+      },
+    },
     read: {
-      desc: "Type, script class and non-default properties; built-in sub-resources summarized (verbose: all).",
-      params: target,
+      desc: "Live type, script class and non-default properties (verbose: all). A matching file read acknowledges disk changes. Reload a whole resource from disk with reload: true.",
+      params: {
+        ...target,
+        reload: z.boolean().optional(),
+        discard: z.boolean().optional().describe("Allow reloading over unsaved resource edits"),
+      },
       example: { path: "res://resources/sword.tres" },
-      editor: "resource.read",
+      run: async (args, ctx) => {
+        if (args.path && !args.path.startsWith("uid://")) args.path = ctx.project.normalize(args.path);
+        const { _read, ...result } = await ctx.editor.call<
+          { _read?: [string, string | null] } & Record<string, unknown>
+        >("resource.read", args);
+        if (_read) ctx.files.readInEditor(..._read);
+        return result;
+      },
     },
     create: {
-      desc: "Create and save a resource of a built-in class or class_name with initial values (undo deletes the file). Without an editor, a headless Godot creates it.",
-      params: { path, type: z.string().describe("class, e.g. StyleBoxFlat or Item"), values: values.optional() },
+      desc: "Create and save a resource of a built-in class or class_name with initial values (undo deletes the file; replace: rewrite an existing file, keeping its uid; verbose: values set). Without an editor, a headless Godot creates it.",
+      params: {
+        path,
+        type: z.string().describe("class, e.g. StyleBoxFlat or Item"),
+        values: values.optional(),
+        replace: z.boolean().optional().describe("rewrite an existing file in place (backed up, uid kept)"),
+      },
       example: { path: "res://items/axe.tres", type: "Item", values: { title: "Axe", price: 12 } },
       editor: "resource.create",
       edits: true,
       run: async (args, ctx) =>
-        ctx.editor.connected || ctx.editor.readInfo()
-          ? editorEdit(ctx, "resource.create", args)
-          : createHeadless(ctx, args),
+        ctx.editor.running ? editorEdit(ctx, "resource.create", args) : createHeadless(ctx, args),
     },
     edit: {
-      desc: "Set properties live in the editor (one undo step); save with action save.",
-      params: { ...target, values },
-      example: { path: "res://resources/sword.tres", values: { price: 40, tint: "Color(1, 0, 0, 1)" } },
+      desc: 'Set properties live in the editor (one undo step). save: true saves after the edit or after all ops succeed. For an existing Curve2D point use values: {"point_0/position":"Vector2(12, 24)"}.',
+      params: { ...target, values, save: z.boolean().optional().describe("save the edited file afterwards") },
+      example: { path: "res://resources/sword.tres", values: { price: 40, tint: "Color(1, 0, 0, 1)" }, save: true },
       editor: "resource.edit",
       edits: true,
     },
     save: {
-      desc: "Save a resource file to disk; a scene path saves that open scene with its built-in resources. Lists other files Godot wrote with it (also_saved).",
-      params: { path },
+      desc: "Save resource files (path or paths) to disk; a scene path saves that open scene with its built-in resources. Lists other files Godot wrote with them (also_saved).",
+      params: {
+        path: path.optional(),
+        overwrite: z.boolean().optional().describe("Allow overwriting the named scenes or resources changed on disk"),
+        paths: z.array(z.string()).optional().describe("several files at once"),
+      },
       edits: true,
-      run: async (args, ctx) =>
-        savingAlong(ctx, [ctx.project.normalize(args.path)], () =>
-          ctx.editor.call<Record<string, unknown>>("resource.save", args),
-        ),
+      run: async (args, ctx) => saveFiles(ctx, pathList(args), args.overwrite),
     },
     duplicate: {
       desc: "Copy a resource to a new file (deep: also copy sub-resources).",
@@ -137,8 +175,8 @@ export default defineTool({
       },
     },
     diff: {
-      desc: "Property differences between path and to (live editor state), sub-resources included.",
-      params: { ...target, to: z.string() },
+      desc: "Resource property differences (use godot_scene diff for saved scenes) between path and to (live editor state), sub-resources included; without to, the file on disk vs its unsaved state.",
+      params: { ...target, to: z.string().optional() },
       editor: "resource.diff",
     },
   },

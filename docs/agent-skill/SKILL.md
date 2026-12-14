@@ -1,25 +1,28 @@
 ---
 name: godot-mcp
-description: Work in a Godot 4 project through the godot_* MCP tools instead of editing its files by hand — scenes, nodes, resources, import and project settings change live in the developer's open editor; run and play-test the game, debug, profile, test and export. Use for any Godot task when the godot_* tools are available, and before changing a .tscn, .tres, .import, .uid or project.godot file.
+description: Work in a Godot 4 project only through the godot_* MCP tools — every change (scenes, resources, scripts, settings, files) and every run (games, headless scripts, tests). Use for any Godot task when the godot_* tools are available.
 ---
 
 # Godot through godot-mcp
 
-godot-mcp connects you to the developer's Godot editor and to the games it runs. A change made
-through a `godot_*` tool is made by Godot itself: it appears in the open editor, is one undo step,
-and reaches disk in Godot's own file format. The developer usually has the project open and keeps
-working while you do.
+Start with `godot_status {action: "get"}`. Check the project, engine version, editor and running
+games. The developer may be editing the same files. Scene edits usually live in the editor until
+you save. Script and file writes go straight to disk. Game changes last only for that run.
 
-This file says which tool owns which job and how the system behaves. It does not list parameters:
-`godot_help {tool, action}` returns them, with an example, for any action. Edge cases and
-version limits are in [gotchas.md](gotchas.md); read it when a call behaves unexpectedly.
+Use `godot_help {tool}` for the full action list and `godot_help {tool, action}` for one action's
+parameters and example, where available. See [gotchas.md](gotchas.md) for version limits and
+unexpected results.
 
-## Rules
+## Project changes and runs
 
-### 1. Godot's files are changed by Godot
+Use the `godot_*` tools for every project change and run. If no tool covers the job, name
+the missing action before working outside the tools and again in your final report.
+Never bypass a pause, a refused overwrite or disabled execution.
 
-Do not write these files with generic file tools (`Edit`, `Write`, `sed`, a shell redirect, a
-patch). Reading them with any tool is fine.
+### 1. Edit Godot files with their tools
+
+Read these files with any tool. Use the tools below for edits. Godot can overwrite a text
+edit from its in-memory copy, and a manual copy can leave references pointing to the wrong UID.
 
 | File | Change it with |
 | --- | --- |
@@ -32,62 +35,79 @@ patch). Reading them with any tool is fine.
 | translation `.csv` | `godot_l10n` |
 | anything under `.godot/` | nothing; it is Godot's cache |
 
-Why this is a rule and not a preference:
+### 2. Move, rename and delete with `godot_files`
 
-- **Godot rewrites what you hand-write.** It serializes these files itself: ids, uids, the order of
-  sub-resources, default values left out. A hand-edited file is put back into that form on the
-  next save, so the developer gets a diff much larger than the change, in a commit that is not
-  about it.
-- **The editor does not see a text edit.** It works on its copy in memory. A file changed behind
-  it gives the developer a reload prompt, or the editor saves its older copy over yours.
-- **References break without an error.** Scenes and resources point at each other by `uid://` and
-  through sidecar files. Text edits and copies can leave a reference that still parses and loads
-  the wrong thing, or nothing.
+Use `move` to carry sidecars and update references. Before `delete`, check `usages` or
+`godot_deps` `impact`. References from files you keep block deletion. Pass related files
+together with `delete {paths: [...]}`. Use `restore` to recover files the server deleted.
 
-### 2. Files are moved, renamed and deleted with `godot_files`
+For a new UID, use `godot_resource` `duplicate` or `godot_scene` `save_as`. To bring in
+another project's files and sidecars, use `godot_files` `copy_from`. A connected editor
+imports them. Otherwise start the editor before loading new assets. After an outside copy,
+use `godot_editor {action: "rescan"}`.
 
-Never `mv`, `git mv`, `cp` or `rm` inside the project. `godot_files` `move` takes the `.uid` and
-`.import` sidecars along and rewrites every `res://` reference as one change; `delete` refuses
-while something still references the file. Check first with `godot_files` `usages` or
-`godot_deps` `impact`. To remove many files, pass them together (`delete {paths: [...]}`):
-references between them do not block it. `godot_files` `restore` brings back what the server
-deleted. A copy is `godot_resource` `duplicate` or `godot_scene` `save_as`, so the
-new file gets a uid of its own.
+### 3. Scripts change through `godot_script`
 
-### 3. Scripts are text, but the tools are still the better path
+Read GDScript with `godot_script` `read` and shader text with `godot_files` `read` so the
+server can detect intervening edits. Use `godot_shader` `edit` for shader changes. For several
+changes across scripts, `godot_script` `patch` with `edits: [{path, search, replace}, …]` writes
+them together and then type-checks them. A type error leaves the patch on disk.
 
-`godot_script` (`.gd`) and `godot_shader` (`.gdshader`) check that the file did not change since
-you read it, back it up for the session and reload it in the editor. A generic edit of an
-existing script is acceptable. It then needs `godot_editor {action: "rescan"}` when an editor
-runs, and `godot_validate` either way, and `godot_session` `revert` does not cover it.
+After an unavoidable outside edit, run `godot_validate`. It reloads changed scripts from disk
+without a separate `rescan`. Report the edit even if `godot_session` omits it from `outside`.
+A direct edit creates no session backup.
 
-### 4. When no action covers the change
+A script with unsaved changes in the script editor is the developer's: server writes to it are
+refused. Scene saves and Play can write those edits. If the file also changed on disk,
+`rescan` and `godot_validate` report `conflicts`. Resolve them in the script editor first.
 
-In this order:
+### 4. Run code through the tools
 
-1. `godot_exec` in the editor. Godot still does the serializing, and the call is logged.
-2. `godot_files` `write`. It is change-checked and backed up, refuses a scene that is open with
-   unsaved changes, and reloads the file in the editor.
+- **Plain-data and non-`@tool` project code** (a generator, a simulation step, a check):
+  `godot_exec run {target: "headless", code: "return args.size()"}` starts a fresh Godot with
+  autoloads. Pass `args` and `env` as needed. Check `errors`, `exit_code` and `changed`.
+  The last field can include source files edited by someone else during the run.
+- **Runner scenes.** Use the project's scene path and arguments, for example
+  `godot_run start {mode: "process", headless: true, scene: "res://host/headless_runner.tscn", args: ["--ticks=300"], until_exit: true}`.
+  Check `exit_code` and `output`. Pass `env` for environment variables.
+- Run tests with `godot_test` `run`. Use `repeat` to look for intermittent failures.
 
-Never fall back to generic file tools, and tell the developer which tool was missing.
+### 5. When no action covers the change
 
-### 5. Save on purpose
+Use `godot_exec` in the editor for live scenes or resources, or with `target: "headless"`
+for project code. Snippets are logged and have no automatic undo or session backup.
+Headless `ResourceSaver.save` keeps existing `.tres` and `.tscn` header UIDs on Godot 4.6+.
+Prefer editor saves for binary files and older engines. Run `godot_uid check` after a UID warning.
+Use `godot_files` `write` for plain text such as a README.
 
-Edits are live and unsaved. Save once, when the change is complete, and only what you changed
-(`godot_scene` `save`, `godot_resource` `save`). A save can write more than the file you named:
-Godot also saves loaded resources it considers edited. Those come back as `also_saved`; report
-them.
+### 6. Save on purpose
 
-**Keep what Godot writes.** A save, an import or the editor opening a file can change more than
-you edited: lines you did not touch reordered or reformatted, ids and `uid://` references
-added, defaults dropped, a new format version, new `.uid` or `.import` sidecars, other files in
-`also_saved`. That is Godot putting its files into the form it wants; it is part of your change,
-not noise. Do not undo it: no `git checkout`, `git restore`, `git stash` or hand edit to put
-those lines back, no `godot_session` `revert` to get rid of them, and do not leave them out of a
-commit of your change. Godot would only write them again on its next save. Tell the developer
-which files Godot rewrote.
+When an editor prompt appears, read `godot_status` → `editor.dialogs`. Use `godot_editor dialog`
+with a listed button ID and the exact title. Leave other dialogs to the developer. If a scene
+changed on disk, compare the live `godot_scene read` tree with `godot_files read` before
+choosing `open {reload: true}` or `save {overwrite: true}`. Scene diffs compare saved files.
+Ask before discarding anyone's work, including with `discard: true`.
 
-### 6. The developer's work wins
+Check `godot_editor state` for `unsaved_resources`, `unsaved_scripts` and `changed_on_disk`.
+For a conflicted resource, `godot_resource diff` shows disk and live values in that order.
+Keep the disk copy with `read {reload: true, discard: true}` or the live copy with
+`save {overwrite: true}`. Use `stop {save: true}` to save pending project scripts before shutdown.
+
+Save live edits once, when complete. Use `godot_scene` `save` for scenes and `godot_resource`
+`save` with `paths` for several resources. `godot_resource` `create` writes immediately.
+`godot_resource` `edit` with `save: true` saves after the edit or after all `ops` succeed.
+If a later save fails, check which files already reached disk before retrying.
+
+**Keep what Godot writes.** Saving or importing can reorder sub-resources, reformat lines,
+add IDs, drop defaults, update the format version or create sidecars. Keep these changes,
+including rewrites of other loaded resources in `also_saved`. Never use Git, session revert
+or manual edits to strip them out.
+
+Report the rewrites and include them in any requested commit. Compare with the starting diff.
+If you cannot separate them from unrelated developer edits, leave the file intact and flag it
+before committing.
+
+### 7. The developer's work wins
 
 - "Paused by the developer" means they pressed Stop in the editor toolbar. Wait or ask; do not
   retry in a loop.
@@ -98,53 +118,50 @@ which files Godot rewrote.
 
 ## How it works
 
-Three parts, each with its own state:
-
-| Part | Holds | Changed by | Lifetime |
-| --- | --- | --- | --- |
-| Editor (addon `addons/godot_mcp`) | Open scenes and loaded resources, in memory | Scene, node, resource and content tools | Until saved; every edit is an undo step named `MCP: …` |
-| Disk | Project files | Saves, `godot_script`, `godot_files`, `godot_project`, `godot_refactor`, `godot_import` | Backed up once per session; `godot_session` `revert` restores |
-| Game (autoload `McpRuntime`, debug runs) | The running scene tree | `godot_game`, `godot_input`, `godot_exec` with `target: "game"` | Gone when the run stops |
-
-- **Editor edits.** A scene tool edits the scene as the editor has it open, and opens it in a tab
-  if it was closed. Nothing is on disk until a save. `godot_editor` `undo` takes back the newest
-  step; the developer can do the same with Ctrl+Z.
-- **Disk edits.** The server writes text files itself and tells the editor, which reloads open
-  scenes and scripts that have no unsaved changes. Every write is checked against what you last
-  read.
-- **Game edits** change the running instance only. To keep a value found by tuning the game,
-  write it to the scene or resource with the editor tools.
-- **Session.** Your first editor call starts a session: a toolbar indicator with a Stop button,
-  and file backups under `.godot/mcp/backup/`. It ends after a quiet period, on
+- **Editor.** Live edits appear in undo history as `MCP: …`. Check the result for `saved`.
+  For example, `godot_node` `set_many` can write closed scenes directly. Check that the newest
+  action is yours before using `godot_editor` `undo`.
+- **Disk.** The server detects changes since a tool read and notifies a connected editor
+  after writing. A read outside the server gives it no record to check.
+- **Game.** To keep a value found by tuning a running game, write it to the scene or
+  resource with the editor tools.
+- **Session.** An editor call, file write or game input can start a session. Look for the Stop
+  button in the editor and file backups under `.godot/mcp/backup/`. It ends after a quiet period, on
   `godot_session {action: "end"}`, or when you disconnect, with a toast that counts your edits.
-  Ending it releases game input you hold or block. Long work spans several sessions: `end` and
-  `status` list the files of earlier ones, and `revert` takes one session at a time.
+  Ending it releases game input you hold or block. For earlier sessions, `status` lists
+  files and `end` gives counts. `revert` takes one session at a time.
 - **Without an editor.** Text and project-level work runs without one: files, scripts, the
   language server, validation, refactors, dependencies, uids, tests, export, docs, and games in
   `process` mode. Scene, node and most resource edits need an editor: connect to the developer's,
   or `godot_editor {action: "start", headless: true}`.
-- **Toolsets.** A project can trim the tool list (`toolsets` in `godot-mcp.json`). A tool named
-  here that you do not have was turned off there.
+- **Toolsets.** A project can trim the tool list (`toolsets` in `godot-mcp.json`; the `code`
+  preset keeps the coding tools). Check the setting if a tool is missing.
 
 ## Calling convention
 
-- **One tool per area, one `action` per call.** Arguments are flat and optional.
+- **Arguments.** Pass parameters directly. `godot_help {tool}` lists actions and marks optional
+  parameters. Supply `action` when there is more than one choice.
 - **Values are GDScript literals** in a JSON string: `"Vector2(10, 20)"`, `"Color(1, 0, 0, 1)"`,
   `"preload(\"res://ui/theme.tres\")"`, an enum constant by name (`"Control.PRESET_FULL_RECT"`).
   JSON numbers, booleans and strings work as they are. A new resource is `"StyleBoxFlat.new()"`
-  or `{"type": "ShaderMaterial", …properties}`.
+  or `{"type": "ShaderMaterial", …properties}`, also as items of a list:
+  `["Item.new()", {"type": "Item", "price": 7}]`. Typed arrays and Packed arrays take their
+  constructors (`"Array[Item]([preload(\"res://sword.tres\")])"`, `"PackedStringArray([\"a\"])"`)
+  or a plain list, which the property types on assignment.
 - **Node paths are relative to the scene root**: `"UI/HUD/Score"`, `"."` for the root. A property
   that holds a node takes such a path too, or `NodePath("../X")` relative to the node itself, as
   the scene file stores it.
-- **Files are `res://` paths or `uid://` ids.** Run ids (`"r1"`) and debug ids are the only
-  handles.
-- **Batches.** Every editing tool takes `ops: [{action, …}, …]`: one undo step per scene, rolled
-  back everywhere if one op fails. Arguments beside `ops` apply to each op that does not set its
-  own, so several properties of one node are `{action: "set", node, ops: [{property, value}, …]}`.
-  Batch related edits; do not send one call per property.
-- **Results list only what changed.** `verbose: true` returns more. Large output is paged
+- **Paths.** Use `res://` inside the project. Pass a `uid://` only where supported. When
+  several games are running, pass the `run` ID returned by `godot_run`.
+- **Batches.** Group related edits from one tool when `godot_help` marks each action
+  `batchable: true`. Arguments beside `ops` supply defaults, so several properties of a node
+  are `{action: "set", node, ops: [{property, value}, …]}`. If an edit fails, the editor undoes
+  earlier edits in the batch. File saves are a separate step (rule 6).
+- **Results list only what changed.** `verbose: true` returns more where an action's
+  description mentions it. Large output is paged
   (`limit`, `offset`) or written to a file and returned as a path.
-- **Errors are one sentence that says what to do next.** Do that; do not retry the same call.
+- **Errors.** Check the cause before retrying. An error suggesting `force` or `discard` does
+  not grant permission to throw away the developer's work.
 
 ## Tool map
 
@@ -153,7 +170,7 @@ Three parts, each with its own state:
 | Tool | Use it for |
 | --- | --- |
 | `godot_status` | First call of a task: engine version, project, editor connection, addon state, running games, session. |
-| `godot_help` | Parameters and an example of any action. The authority on arguments. |
+| `godot_help` | Every action of a tool (`tool` alone), or the parameters of one action. The authority on arguments. |
 | `godot_docs` | Offline class reference and manual for the project's engine version; which version has an API. |
 
 ### Project and files
@@ -161,9 +178,9 @@ Three parts, each with its own state:
 | Tool | Use it for |
 | --- | --- |
 | `godot_project` | Everything in `project.godot`: settings, input actions, autoloads, plugins, export presets, feature tags. `install_addon` repairs the addon's own entries. |
-| `godot_files` | List, read and regex-search any file; `move` and `delete` (one path or a set) with sidecars and references; `restore` what the server deleted; `usages` by file; `write` for plain text. |
+| `godot_files` | List, read and regex-search any file; `move` and `delete` (one path or a set) with sidecars and references; `restore` what the server deleted; `usages` by file; `write` for plain text; `copy_from` another Godot project with sidecars and imports. |
 | `godot_uid` | Resolve `uid://` ↔ path; check and repair sidecars and references. |
-| `godot_deps` | Dependency graph, unused assets (`transitive`, `exclude`, `ignore_referrers`, `type: "art"`), missing references, `impact` of a delete: what breaks, what still loads, what becomes unused. |
+| `godot_deps` | Dependency graph, cycles, unused assets (`transitive`, `exclude`, `ignore_referrers`, `type: "art"`), missing references, `impact` of a delete: what breaks, what still loads, what becomes unused. |
 | `godot_refactor` | Project-wide rename of a node path, signal, `class_name` or property, moving an enum or const to another class (`member`), and resource replacement, across scripts and scenes. Previews first. |
 
 ### Editor
@@ -172,7 +189,7 @@ Three parts, each with its own state:
 | --- | --- |
 | `godot_editor` | Start, stop, restart, connect; open, close and save scenes; selection, inspector, main screen, viewport camera; undo and redo; `rescan`; editor screenshot, output and errors. |
 | `godot_session` | Status, `end`, `revert`. |
-| `godot_exec` | GDScript in the editor or the game. For inspection and for what no action covers, not a shortcut around the tools. |
+| `godot_exec` | GDScript in the editor, the game, or a fresh headless Godot (`target: "headless"`, with `args` and `env`) for plain-data and non-`@tool` project code. For inspection and for what no action covers, not a shortcut around the tools. |
 
 ### Scenes
 
@@ -187,19 +204,19 @@ Three parts, each with its own state:
 
 | Tool | Use it for |
 | --- | --- |
-| `godot_script` | Read, create from a typed template, patch, write; comment out or remove functions by name; the `class_name` index and where classes are used (`uses`); a script's outline. |
+| `godot_script` | Read, create from a typed template, patch (`edits` for several places in one checked write), write; comment out or remove functions by name; the `class_name` index and where classes are used (`uses`); a script's outline. |
 | `godot_code` | Language server: symbols, hover, definition, references, rename, completion. |
 | `godot_validate` | Type-check scripts, compile shaders, load-check scenes and resources; `changes` gives only what is new since the last check. |
-| `godot_test` | Discover and run GUT, GdUnit4 or built-in tests. |
+| `godot_test` | Discover and run GUT, GdUnit4 or built-in tests. Choose a file or folder with `path` or a test with `name`. Use `repeat` for flaky tests and `verbose` for timings. |
 
 ### Content
 
 | Tool | Use it for |
 | --- | --- |
-| `godot_resource` | Any `.tres`, and a resource held by a node property: read, create, edit, save, duplicate, diff; scaffold a custom `Resource` class. |
+| `godot_resource` | Any `.tres`, and a resource held by a node property: read, preview, create (saves), edit (`save: true` saves), save (`paths`), duplicate, diff; scaffold a custom `Resource` class. |
 | `godot_theme` | Theme items, StyleBox, LabelSettings and Font properties; apply a theme to Controls. |
 | `godot_animation` | AnimationPlayers, libraries, tracks and keys; retime and copy; pose at a time and screenshot. |
-| `godot_animtree` | AnimationTree state machines and blend trees. |
+| `godot_animtree` | AnimationTree state machines, blend trees and blend-space points, in a scene's tree or a standalone `.tres` (`path`). |
 | `godot_sprites` | SpriteFrames and AtlasTextures from folders, sheets or atlas JSON. |
 | `godot_tilemap` | TileMapLayer cells, patterns and terrains; TileSet sources and layers. |
 | `godot_shader` | `.gdshader` files, ShaderMaterial uniforms, VisualShader graphs. |
@@ -207,21 +224,21 @@ Three parts, each with its own state:
 | `godot_audio` | Buses and effects, AudioStreamPlayers, missing and unused audio. |
 | `godot_l10n` | Translation keys, locales, the per-locale text overflow audit. |
 | `godot_3d` | Meshes, materials, lights, Environment, cameras, CSG, GridMap, bakes. |
-| `godot_physics` | Bodies, collision shapes, layers and masks by name, navigation. |
-| `godot_import` | Import options with a real reimport, importer defaults, audio loops, image metadata. |
+| `godot_physics` | Bodies, collision shapes, layers and masks by name, navigation, live path queries. |
+| `godot_import` | Bulk import options, named choices and importer changes with a real reimport, importer defaults, audio loops, image metadata. |
 
 ### Run and observe
 
 | Tool | Use it for |
 | --- | --- |
-| `godot_run` | Start, stop, list and wait for games: in the editor, or as a process of their own. |
-| `godot_game` | The running tree: get, set, call, emit, pause, step, watch, wait, `near`; `reload` hot-reloads changed scripts and resources. |
-| `godot_input` | Actions, keys, mouse, touch, text, click by text; record and replay; `block` and `release`. |
+| `godot_run` | Start, stop, list and wait for games: in the editor, or as a process of their own. Use `background: true` for muted rendering with simulated input. A runner or command-line scene runs with `start {mode: "process", headless: true, args, env, until_exit: true}`. |
+| `godot_game` | The running tree and visibility checks, get, set, call, emit, pause, step, watch, wait (a condition, a signal or plain `seconds`), `near`, `tree` (`group`); `reload` hot-reloads changed scripts and resources. |
+| `godot_input` | Actions, keys, mouse, touch, text, click by text, list visible controls with `find`; record and replay; `block` and `release`. |
 | `godot_scenario` | Input, waits, asserts and screenshots in one call; `soak` repeats it with an error, FPS and leak report. |
-| `godot_capture` | Game screenshots, tiles, frame sequences, recordings, visual baselines. |
+| `godot_capture` | Game screenshots with optional `debug_draw` (staged: `from` a marker, or `frame` a node to fit it in view), tiles, frame sequences, recordings, visual baselines. |
 | `godot_logs` | Game output and errors with script stacks, since the last read. |
 | `godot_debug` | Breakpoints, wait for a break, stack and locals, eval, step. |
-| `godot_perf` | Monitors, frame profile, object snapshots and leak diff, spikes, shader stutter. |
+| `godot_perf` | Monitors, frame profile, object snapshots and leak diff, spikes, shader stutter; `profile` and `spikes` take `code` to measure the hitch a snippet causes. |
 | `godot_ext` | Commands the project defines in `res://mcp/commands.gd` (cheats, test setups). |
 | `godot_export` | Presets, release, debug, pack and patch builds, export templates. |
 
@@ -248,15 +265,17 @@ Three parts, each with its own state:
 
 1. **Orient.** `godot_status {action: "get"}`. Note the engine version: actions that need a newer
    Godot say so.
-2. **Read before editing.** `godot_scene` `read` with filters, `godot_node` `get`, `godot_script`
-   `outline`. Prefer a narrow read to a whole file.
-3. **Edit** through the owning tool, batched with `ops`. Prefer small edits to regenerating a
-   scene or script.
-4. **Check.** `godot_validate` for code and for scenes that must still load; `godot_scene` `read`
-   or `godot_editor` `screenshot` for the result.
-5. **Save** what you changed, once.
-6. **Run when behaviour matters.** `godot_run` → `godot_input` or `godot_scenario` →
-   `godot_game`, `godot_capture`, `godot_logs` → stop the run. Release held input and lift an
-   input block when the play-test ends, also when it failed.
-7. **Finish.** `godot_session {action: "end"}` when you are done. Tell the developer what you
-   saved, including `also_saved` and the files Godot rewrote, and keep those changes (rule 5).
+2. **Read before editing.** Note existing changes so you can recognize them after a save. Use
+   `godot_scene` `read` with filters, `godot_node` `get` or `godot_script` `read` with a range.
+3. **Edit** through the owning tool. Batch related actions that support `ops`.
+4. **Check** the live result with `godot_scene` `read` or `godot_editor` `screenshot`.
+5. **Save** live edits once. Then run `godot_validate` on the saved scenes, resources and scripts
+   so the check reads the new files. It reloads changed scripts first.
+6. **Run when behaviour matters.** Play-test with `godot_run` → `godot_input` or
+   `godot_scenario` → `godot_game`, `godot_capture`, `godot_logs` → stop the run. Release held
+   input and lift an input block when the play-test ends, also when it failed. Project code and
+   runner scenes run as in rule 4.
+7. **Test** with `godot_test` `run` when the project has tests.
+8. **Finish.** `godot_session {action: "end"}` when you are done. Report what you saved,
+   `also_saved` and the files Godot rewrote (keep them under rule 6), the files under
+   `outside`, and any work outside the tools with the missing action.

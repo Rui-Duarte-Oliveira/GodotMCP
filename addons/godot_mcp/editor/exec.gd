@@ -21,7 +21,7 @@ func teardown() -> void:
 
 
 func methods() -> Dictionary:
-	return {"exec.run": run}
+	return {"exec.run": run, "exec.sources": sources}
 
 
 func run(p: Dictionary) -> Variant:
@@ -30,6 +30,8 @@ func run(p: Dictionary) -> Variant:
 		"scene": EditorInterface.get_edited_scene_root(),
 		"tree": ctx.plugin.get_tree(),
 	}
-	if p.has("file"):
-		return await Snippet.run_file(str(p.file), bindings)
-	return await Snippet.run(str(p.get("code", "")), bindings, TYPES)
+	return await Snippet.run(p, bindings, TYPES)
+
+
+func sources(p: Dictionary) -> Variant:
+	return {"sources": Snippet.sources(str(p.code), TYPES)}

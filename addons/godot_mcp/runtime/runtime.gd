@@ -20,6 +20,9 @@ var block_real_input := false:
 		# Switching the viewport's input off normally drops mouse focus and hover, which would
 		# break an agent click whenever a real event arrives between its press and release.
 		if on and _drop_mouse == null:
+			for event: InputEvent in _real_down.values():
+				_undo_real(event)
+			_real_down.clear()
 			_drop_mouse = ProjectSettings.get_setting(DROP_MOUSE, true)
 			ProjectSettings.set_setting(DROP_MOUSE, false)
 		elif not on and _drop_mouse != null:
@@ -35,6 +38,8 @@ var _queue: Array[Dictionary] = []
 var _running := false
 ## Instance ids of input events the agent sent, to tell them from the developer's real input.
 var _ours := {}
+## Presses already down when the agent switches blocking on.
+var _real_down := {}
 var _drop_mouse: Variant = null
 
 
@@ -48,6 +53,11 @@ func _ready() -> void:
 	var url := OS.get_environment("GODOT_MCP_RUNTIME")
 	_hello_by = Time.get_ticks_msec() + HELLO_WAIT_MS
 	if not url.is_empty():
+		if OS.get_environment("GODOT_MCP_BACKGROUND") == "1":
+			var win := get_tree().root
+			win.unfocusable = true
+			win.position = Vector2i(-9999, -9999)
+			win.mouse_passthrough = true
 		_ws = WebSocketPeer.new()
 		_ws.inbound_buffer_size = 64 * 1024 * 1024
 		_ws.outbound_buffer_size = 64 * 1024 * 1024
@@ -183,7 +193,15 @@ func _has_ready_scene() -> bool:
 ## agent's, so only the agent's reach the game.
 func _on_window_input(ev: InputEvent) -> void:
 	var root := get_tree().root
+	var id := input_id(ev)
+	var down := ev.is_pressed()
+	if ev is InputEventJoypadButton:
+		id = "joy:%d:%d" % [ev.device, (ev as InputEventJoypadButton).button_index]
+	elif ev is InputEventJoypadMotion:
+		id = "axis:%d:%d" % [ev.device, (ev as InputEventJoypadMotion).axis]
+		down = (ev as InputEventJoypadMotion).axis_value != 0.0
 	if _ours.erase(ev.get_instance_id()):
+		_real_down.erase(id)
 		if block_real_input:
 			root.gui_disable_input = false
 		return
@@ -192,6 +210,11 @@ func _on_window_input(ev: InputEvent) -> void:
 	if block_real_input:
 		root.gui_disable_input = true
 		_undo_real(ev)
+	elif not id.is_empty():
+		if down:
+			_real_down[id] = ev
+		else:
+			_real_down.erase(id)
 	var kind := "key"
 	if ev is InputEventMouseMotion:
 		kind = "mouse motion"
@@ -204,6 +227,20 @@ func _on_window_input(ev: InputEvent) -> void:
 	elif not ev is InputEventKey:
 		kind = ev.get_class()
 	last_real_input = {"kind": kind, "msec": Time.get_ticks_msec()}
+
+
+func input_id(ev: InputEvent) -> String:
+	if ev is InputEventKey:
+		return (
+			"key:%d" % maxi((ev as InputEventKey).keycode, (ev as InputEventKey).physical_keycode)
+		)
+	if ev is InputEventMouseButton:
+		return "button:%d" % (ev as InputEventMouseButton).button_index
+	if ev is InputEventAction:
+		return "action:" + (ev as InputEventAction).action
+	if ev is InputEventScreenTouch:
+		return "touch:%d" % (ev as InputEventScreenTouch).index
+	return ""
 
 
 ## Input has already counted a real event in its polled state (is_action_pressed, is_key_pressed,
@@ -251,7 +288,7 @@ func _on_debugger_message(message: String, data: Array) -> bool:
 
 
 func _receive(text: String) -> void:
-	var msg: Variant = JSON.parse_string(text)
+	var msg: Variant = Value.parse_message(text)
 	if typeof(msg) != TYPE_DICTIONARY or not msg.has("id"):
 		return
 	var params: Dictionary = (

@@ -18,10 +18,11 @@ func _initialize() -> void:
 func _run() -> void:
 	var args := _args()
 	var files: Array[String] = []
-	if args.has("file"):
-		files.append(str(args.file))
+	var path_filter := str(args.get("file", ROOT))
+	if not args.has("file") or DirAccess.dir_exists_absolute(path_filter):
+		_collect(path_filter, files)
 	else:
-		_collect(ROOT, files)
+		files.append(path_filter)
 	var only := str(args.get("test", ""))
 	var skip := str(args.get("skip", "")).split(",", false)
 	for path in files:

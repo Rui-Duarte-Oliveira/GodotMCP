@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Ctx, log } from "./context.ts";
 import { ToolError } from "./errors.ts";
-import { installCommand } from "./project/install.ts";
+import { installCommand, updateAddonAtStart } from "./project/install.ts";
 import { stopAllChildren } from "./procs.ts";
 import { createServer } from "./server.ts";
 import { activeTools } from "./tools/index.ts";
@@ -24,6 +24,18 @@ function projectFromArgs(argv: string[]): string | undefined {
   return found.length === 1 ? join(cwd, found[0]!.name) : undefined;
 }
 
+const HELP = `godot-mcp ${VERSION}: an MCP server for Godot 4 projects. An MCP client (Claude Code,
+Codex, Cursor, ...) starts it over stdio; you do not run it by hand.
+
+Usage:
+  godot-mcp [project folder]    what the client runs (default: the folder with project.godot)
+  godot-mcp install <project>   copy the addon into a Godot project and enable it
+  godot-mcp --version           print the version
+  godot-mcp --help              print this help
+
+See INSTALL.md next to the program for setup.
+`;
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === "install") {
@@ -34,7 +46,14 @@ async function main(): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
+  if (argv[0] === "--help" || argv[0] === "-h") {
+    process.stdout.write(HELP);
+    return;
+  }
+  // stdout carries only protocol bytes; a person who started it by hand reads stderr.
+  if (process.stdin.isTTY) process.stderr.write("godot-mcp is an MCP server; an MCP client starts it. See --help.\n");
   const ctx = new Ctx(projectFromArgs(argv));
+  if (ctx.hasProject) updateAddonAtStart(ctx.project.root, ctx.editor.readInfo()?.pid);
   const server = createServer(ctx, activeTools(ctx.config.toolsets));
   const shutdown = async (): Promise<void> => {
     await ctx.shutdown();

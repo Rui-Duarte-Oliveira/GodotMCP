@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fail } from "../errors.ts";
 import { write } from "../project/fileops.ts";
 import * as s from "../project/scripts.ts";
 import { defineTool } from "./registry.ts";
@@ -9,7 +10,7 @@ export default defineTool({
   name: "godot_script",
   toolset: "script",
   summary:
-    "GDScript files: read with line numbers, create from a typed template, patch/write, comment out/remove functions, class_name index and uses, outline (exports/signals/methods).",
+    "GDScript files: read with line numbers, create from a typed template, patch/write, comment out/remove functions, class_name index and uses, outline (exports/signals/methods). patch with edits: several places in one checked write.",
   actions: {
     read: {
       desc: "Script text with line numbers; start/end for a range.",
@@ -40,14 +41,19 @@ export default defineTool({
       run: async (a, ctx) => s.create(ctx, a.path, a),
     },
     patch: {
-      desc: "Replace a unique exact snippet (search/replace), or lines start..end with text.",
+      desc: "Replace a unique exact snippet (search/replace), or lines start..end with text. edits: several search/replace edits across scripts in one write (all or nothing). Both forms type-check changed scripts after writing (ok, errors, warnings).",
       params: {
-        path: z.string(),
+        path: z.string().optional(),
         search: z.string().optional(),
         replace: z.string().optional(),
         start: z.number().optional(),
         end: z.number().optional(),
         text: z.string().optional(),
+        edits: z
+          .array(z.object({ path: z.string(), search: z.string(), replace: z.string() }))
+          .min(1)
+          .optional()
+          .describe("[{path, search, replace}, …] applied in order, instead of path; same file edits see earlier ones"),
       },
       example: {
         path: "res://player.gd",
@@ -55,7 +61,15 @@ export default defineTool({
         replace: "@export var speed: float = 260.0",
       },
       edits: true,
-      run: async (a, ctx) => s.patch(ctx, a),
+      run: async ({ edits, ...a }, ctx) => {
+        if (edits) {
+          if (Object.values(a).some((v) => v !== undefined))
+            fail("Pass edits alone, or path with search/replace or start/end/text, not both.");
+          return s.patchFiles(ctx, edits);
+        }
+        if (a.path === undefined) fail("Pass path (with search/replace or start/end/text), or edits.");
+        return s.patch(ctx, { ...a, path: a.path });
+      },
     },
     write: {
       desc: "Replace the whole script.",

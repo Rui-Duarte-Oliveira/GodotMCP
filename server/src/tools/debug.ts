@@ -36,7 +36,7 @@ export default defineTool({
       run: async (_a, ctx) => attach(ctx),
     },
     set_break: {
-      desc: "Set a breakpoint at path:line, optionally only when condition (GDScript expression) is true.",
+      desc: "Set a breakpoint at path:line, optionally only when condition (GDScript expression) is true. Before attach, active is false and the breakpoint is queued.",
       params: { path: z.string(), line: z.number().min(1), condition: z.string().optional() },
       example: { path: "res://main.gd", line: 14, condition: "frame_count > 3" },
       run: async (a: { path: string; line: number; condition?: string }, ctx) =>

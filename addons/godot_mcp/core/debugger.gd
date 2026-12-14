@@ -8,6 +8,7 @@ signal response_received(id: int, msg: Dictionary)
 signal game_event(session_id: int, event: String, data: Dictionary)
 
 const Snippet := preload("res://addons/godot_mcp/runtime/handlers/exec.gd")
+const Value := preload("res://addons/godot_mcp/core/value.gd")
 const STACK_WAIT_MS := 1500
 
 var _states := {}  # session_id -> "started" | "stopped" | "breaked"
@@ -23,7 +24,7 @@ func _has_capture(prefix: String) -> bool:
 
 
 func _capture(message: String, data: Array, session_id: int) -> bool:
-	var msg: Variant = JSON.parse_string(str(data[0])) if data.size() > 0 else {}
+	var msg: Variant = Value.parse_message(str(data[0])) if data.size() > 0 else {}
 	if typeof(msg) != TYPE_DICTIONARY:
 		return true
 	match message:

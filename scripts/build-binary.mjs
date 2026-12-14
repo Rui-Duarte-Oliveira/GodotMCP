@@ -109,11 +109,13 @@ step(`program: ${program} (${mb(readFileSync(program).length)})`);
 const packages = writeNotices(metafile, join(build, "THIRD_PARTY_NOTICES.md"));
 step(`notices: ${packages} npm packages`);
 
-// The archive holds exactly what users get: the program, LICENSE, the notices and the agent skill.
+// The archive holds exactly what users get: the program, its install guide, LICENSE, the notices
+// and the agent skill.
 const stage = join(build, "archive");
 mkdirSync(stage);
 copyFileSync(program, join(stage, programName));
 if (!WINDOWS) chmodSync(join(stage, programName), 0o755);
+copyFileSync(join(root, "docs", "archive", "INSTALL.md"), join(stage, "INSTALL.md"));
 copyFileSync(join(root, "LICENSE"), join(stage, "LICENSE"));
 copyFileSync(join(build, "THIRD_PARTY_NOTICES.md"), join(stage, "THIRD_PARTY_NOTICES.md"));
 // docs/install.md has users copy these into their projects; the program carries no docs folder.
@@ -121,7 +123,7 @@ mkdirSync(join(stage, "agent-skill"));
 for (const name of ["SKILL.md", "gotchas.md", "AGENTS-snippet.md"])
   copyFileSync(join(root, "docs", "agent-skill", name), join(stage, "agent-skill", name));
 rmSync(archive, { force: true });
-const members = [programName, "LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill"];
+const members = [programName, "INSTALL.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "agent-skill"];
 if (WINDOWS) {
   // bsdtar ships with Windows 10+; another tar earlier on PATH (Git's) cannot write zip.
   const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");

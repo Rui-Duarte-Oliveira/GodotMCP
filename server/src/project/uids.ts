@@ -7,14 +7,15 @@ import { isBinary, newUid, ProjectIndex, type Ref } from "./refs.ts";
 import { removeAttr, setAttr } from "./tscn.ts";
 
 /** Files Godot (4.4+) gives a .uid sidecar because they cannot store a uid themselves. */
-const SIDECAR_EXTS = /\.(gd|cs|gdshader|gdshaderinc|gdextension)$/;
+const SIDECAR_EXTS = /\.(gd|gdshader|gdshaderinc|gdextension)$/;
 
 /**
  * Godot caches each file's uid by the file's modification time, and its scans (and the next
  * editor start) keep the cached one, so a changed .uid sidecar is not read again and scene saves
  * write the old uid. Touching the owner of each sidecar in `paths` makes the next scan read it.
  */
-export function touchSidecarOwners(project: Project, paths: string[]): void {
+export function touchSidecarOwners(project: Project, paths: string[]): string[] {
+  const touched: string[] = [];
   for (const path of paths) {
     if (!path.endsWith(".uid") || !path.startsWith("res://")) continue;
     const owner = project.abs(path.slice(0, -4));
@@ -22,17 +23,20 @@ export function touchSidecarOwners(project: Project, paths: string[]): void {
     // Godot compares whole seconds: the new time must be in a later second than the old one.
     const time = new Date(Math.max(Date.now(), statSync(owner).mtimeMs + 1000));
     utimesSync(owner, time, time);
+    touched.push(owner);
   }
+  return touched;
 }
 
 /** Before a rescan: touches the files whose sidecar holds another uid than the editor has cached. */
 export async function touchStaleUidOwners(ctx: Ctx): Promise<void> {
   const stale = await ctx.editor.call<string[]>("files.stale_uids");
-  touchSidecarOwners(
-    ctx.project,
-    stale.map((path) => `${path}.uid`),
+  ctx.files.seen(
+    touchSidecarOwners(
+      ctx.project,
+      stale.map((path) => `${path}.uid`),
+    ),
   );
-  ctx.diskTimes.seen(stale.map((path) => ctx.project.abs(path)));
 }
 
 export function resolve(ctx: Ctx, input: string): Record<string, unknown> {

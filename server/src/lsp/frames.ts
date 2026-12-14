@@ -1,4 +1,5 @@
 import net from "node:net";
+import { parseGodotJson } from "../godot-text.ts";
 
 /**
  * `Content-Length` framing shared by the language server (JSON-RPC) and the debug adapter (DAP).
@@ -35,7 +36,7 @@ export class FrameReader {
       if (this.buffer.byteLength < start + length) break;
       const body = this.buffer.toString("utf8", start, start + length);
       this.buffer = this.buffer.subarray(start + length);
-      out.push(JSON.parse(body));
+      out.push(parseGodotJson(body));
     }
     return out;
   }
