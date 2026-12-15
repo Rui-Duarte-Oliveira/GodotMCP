@@ -52,7 +52,8 @@ behaves unexpectedly.
   then fails, check the error for files already saved and inspect `godot_session` `status`
   before retrying. Other edits may still be live in the editor.
 - **`godot_node` `set_many` on closed scenes** rewrites their files and previews by default.
-  Open scenes are edited live.
+  Open scenes are edited live. On Godot 4.4 and 4.5, open binary scenes (`.scn`) with a
+  UID first so the editor preserves it.
 - **`godot_refactor` previews by default.** Repeat the same call with `dry_run: false` to apply.
   A property is renamed from its declaring script; receivers of unknown type are listed, not
   changed.

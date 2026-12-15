@@ -95,8 +95,12 @@ export class SafeFiles {
 
   /** An internal read to prepare an edit must not acknowledge an outside change for the agent. */
   readForEdit(path: string): string {
+    return this.readBytesForEdit(path).toString("utf8");
+  }
+
+  readBytesForEdit(path: string): Buffer {
     this.checkUnchanged(path, this.project.abs(path));
-    return this.read(path);
+    return this.readBytes(path);
   }
 
   readBytes(path: string): Buffer {

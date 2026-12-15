@@ -170,7 +170,7 @@ func set_many(p: Dictionary) -> Variant:
 
 
 ## The same on a scene file that is not open: loads it, sets, and packs it into a temporary
-## .tscn that the server copies over the original (so the write gets a backup).
+## file that the server copies over the original (so the write gets a backup).
 func set_many_file(p: Dictionary) -> Variant:
 	var path := ctx.normalize_path(str(p.get("scene", "")))
 	var packed: Variant = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
@@ -179,26 +179,65 @@ func set_many_file(p: Dictionary) -> Variant:
 	var root: Node = (packed as PackedScene).instantiate(PackedScene.GEN_EDIT_STATE_MAIN)
 	if root == null:
 		return ctx.err("%s failed to instantiate; open it in the editor to see the error." % path)
-	var plan: Variant = _plan(root, p)
-	if ctx.is_err(plan):
-		root.free()
-		return plan
-	var out := _summary(plan)
-	if not plan.edits.is_empty() and not bool(p.get("dry_run", false)):
-		for edit in plan.edits:
-			(edit[0] as Node).set_indexed(NodePath(str(p.property)), edit[1])
-		var result := PackedScene.new()
-		var error := result.pack(root)
-		if error == OK:
-			DirAccess.make_dir_recursive_absolute(TMP_DIR)
-			var tmp := "%s/set_many_%d.tscn" % [TMP_DIR, Time.get_ticks_usec()]
-			error = ResourceSaver.save(result, tmp)
-			out.file = ProjectSettings.globalize_path(tmp)
-		if error != OK:
-			root.free()
-			return ctx.err("Could not write %s (%s)." % [path, error_string(error)])
+	var plan := _plan(root, p)
+	var out := plan if ctx.is_err(plan) else _edit_scene_copy(root, path, p, plan)
 	root.free()
 	return out
+
+
+func _edit_scene_copy(root: Node, path: String, p: Dictionary, plan: Dictionary) -> Dictionary:
+	var out := _summary(plan)
+	if plan.edits.is_empty() or bool(p.get("dry_run", false)):
+		return out
+	for edit in plan.edits:
+		(edit[0] as Node).set_indexed(NodePath(str(p.property)), edit[1])
+	var result := PackedScene.new()
+	var error := result.pack(root)
+	if error != OK:
+		return ctx.err("Could not pack %s (%s)." % [path, error_string(error)])
+
+	DirAccess.make_dir_recursive_absolute(TMP_DIR)
+	var tmp := "%s/set_many_%d" % [TMP_DIR, Time.get_ticks_usec()]
+	if path.get_extension().to_lower() == "scn":
+		# Older servers read every temporary file as UTF-8.
+		if not p.has("compressed"):
+			return ctx.err("Update the MCP server before editing closed binary scenes.")
+		var uid := ResourceLoader.get_resource_uid(path)
+		if uid != ResourceUID.INVALID_ID and not ResourceSaver.has_method("set_uid"):
+			return ctx.err("Open %s in the editor to preserve its UID on this Godot version." % path)
+		tmp += ".scn"
+		var flags := ResourceSaver.FLAG_COMPRESS if p.compressed else 0
+		error = ResourceSaver.save(result, tmp, flags)
+		if error == OK and uid != ResourceUID.INVALID_ID:
+			error = ResourceSaver.call("set_uid", tmp, uid)
+	else:
+		tmp += ".tscn"
+		error = _save_text_copy(result, path, tmp)
+	if error != OK:
+		if FileAccess.file_exists(tmp):
+			DirAccess.remove_absolute(tmp)
+		return ctx.err("Could not write %s (%s)." % [path, error_string(error)])
+	out.file = ProjectSettings.globalize_path(tmp)
+	return out
+
+
+## Godot keys external resource IDs by scene path. Give the temporary save the
+## original IDs so changing one property doesn't renumber every reference.
+func _save_text_copy(scene: PackedScene, path: String, tmp: String) -> Error:
+	var resources: Array[Resource] = []
+	# Dependencies are paths or uid://…::type::fallback_path.
+	for dependency: String in ResourceLoader.get_dependencies(path):
+		var source := ctx.normalize_path(dependency.get_slice("::", 0))
+		if source.begins_with("uid://"):
+			source = dependency.get_slice("::", 2)
+		var resource := ResourceLoader.get_cached_ref(source)
+		if resource != null:
+			resource.set_id_for_path(tmp, resource.get_id_for_path(path))
+			resources.append(resource)
+	var error := ResourceSaver.save(scene, tmp)
+	for resource in resources:
+		resource.set_id_for_path(tmp, "")
+	return error
 
 
 func list_props(p: Dictionary) -> Variant:
@@ -300,7 +339,7 @@ func _set_all(n: Object, values: Dictionary) -> void:
 
 
 ## {edits: [[node, value]], matched, skipped: [paths without the property or with bad values]}.
-func _plan(root: Node, p: Dictionary) -> Variant:
+func _plan(root: Node, p: Dictionary) -> Dictionary:
 	var filters := ["type", "name", "group", "script"]
 	if not filters.any(func(k: String) -> bool: return not str(p.get(k, "")).is_empty()):
 		return ctx.err("Pass at least one filter: type, name, group or script.")

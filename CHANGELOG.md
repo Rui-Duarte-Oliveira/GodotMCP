@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.2.1] - 2026-12-15
+
+- `godot_node set_many` keeps existing external resource IDs when editing closed
+  `.tscn` scenes, so unrelated references stay out of the diff.
+- Closed `.scn` scenes keep their binary format, compression setting and UID.
+  On Godot 4.4 and 4.5, open binary scenes with a UID before using `set_many`.
+- Previews now flag and skip closed scenes that have changed on disk since the last read.
+  Read it again with `godot_files read` to acknowledge the change, including for binary scenes.
+
 ## [3.2.0] - 2026-12-14
 
 ### Editor and files

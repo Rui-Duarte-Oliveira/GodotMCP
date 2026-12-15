@@ -84,13 +84,23 @@ export async function setMany(ctx: Ctx, args: SetManyArgs) {
       if (open.has(path)) {
         result = await ctx.editor.call<SceneResult>("node.set_many", { ...rest, scene: path, dry_run: preview });
       } else {
-        const original = ctx.files.read(path);
-        result = await ctx.editor.call<SceneResult>("node.set_many_file", { ...rest, scene: path, dry_run: preview });
+        const original = ctx.files.readBytesForEdit(path);
+        const binary = path.toLowerCase().endsWith(".scn");
+        const magic = original.toString("latin1", 0, 4);
+        result = await ctx.editor.call<SceneResult>("node.set_many_file", {
+          ...rest,
+          scene: path,
+          dry_run: preview,
+          ...(binary ? { compressed: magic === "RSCC" } : {}),
+        });
         if (result.file) {
-          const text = readFileSync(result.file, "utf8");
+          const saved = readFileSync(result.file);
           rmSync(result.file, { force: true });
           delete result.file;
-          await ctx.files.write(path, withUid(text, original));
+          // An editor still running an older addon returns text even for a binary scene.
+          if (binary && saved.toString("latin1", 0, 4) !== magic)
+            fail(`The addon saved ${path} in a different format; restart the editor with the updated addon.`);
+          await ctx.files.write(path, binary ? saved : withUid(saved.toString("utf8"), original.toString("utf8")));
         }
       }
       total += result.changed;

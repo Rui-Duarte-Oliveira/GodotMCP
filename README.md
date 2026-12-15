@@ -24,22 +24,21 @@ games. Companies and anyone working for one need a [separate agreement](#license
 
 ## Install
 
-Download the archive for your system from
-[Releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases) and unpack it into a folder
-of your own (for example `~/.local/opt/godot-mcp/`). It holds a single program, `godot-mcp`
-(`godot-mcp.exe` on Windows), so you don't need Node.js. Install the addon into your project, then
-register the program with your client from the project folder:
+The [Linux and Windows archives](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases)
+include the runtime, Godot addon and offline manual. You can also
+[build from source](#build-from-source).
+
+From the Godot project directory, with `godot-mcp` on your `PATH`, install the addon and
+register the server with Claude Code.
 
 ```bash
-/path/to/godot-mcp install /path/to/your/project
-claude mcp add godot -- /path/to/godot-mcp
+godot-mcp install .
+claude mcp add godot -- godot-mcp
 ```
 
-On Windows, point at `godot-mcp.exe` directly (no `cmd /c`). SmartScreen warns once; choose
-**More info → Run anyway**. [docs/install.md](docs/install.md) covers Codex, Cursor, configuration
-and troubleshooting. The archive's `agent-skill/` folder (also in
-[docs/agent-skill/](docs/agent-skill/)) teaches your agent to use the tools instead of editing
-Godot's files by hand.
+On Windows, use `godot-mcp.exe` directly. The [installation guide](docs/install.md)
+covers absolute paths, Codex, Cursor and troubleshooting. The archive includes the
+[agent skill](docs/agent-skill/) for working through Godot’s editor and runtime tools.
 
 ## Configuration
 
@@ -105,84 +104,98 @@ callable through `godot_ext`, for example cheats, test setups or debug shortcuts
 
 ## Verification
 
-The end-to-end tests drive a real editor and game. They check file contents, editor state
-and screenshots, including undo, unsaved scenes and recovery after an interrupted session.
+The end-to-end suite runs the packaged server against real Godot editors and games.
+It checks file contents, editor state, screenshots, undo and recovery after an interrupted session.
 
-The packaged server is tested on Linux and Windows with Godot 4.7.2 and 4.6.1. GPU,
-filesystem, focus and signal requirements depend on the host. The addon also loads on
-4.4.1 with the limitations below.
+The suite runs on Linux and Windows. GPU, filesystem permissions, window focus and signal
+handling depend on the host. Windows lightmap baking remains unverified because the CI runner lacks a Vulkan GPU.
+
+## Compatibility
+
+| Godot | Coverage |
+| --- | --- |
+| 4.7.x and 4.6.x | Full suite on 4.7.2 and 4.6.1. |
+| 4.5.x and 4.4.x | Core workflows. We check that the addon loads on 4.4.1. |
+
+<details>
+<summary>Differences on Godot 4.4 and 4.5</summary>
+
+On both versions, `godot_game reload` and file-based `godot_exec` fail on scripts with
+`class_name`. Relative preloads work. Resources created headlessly get a UID
+on the next editor save. Open the editor to replace a resource that already has a UID.
+Open binary scenes (`.scn`) with a UID in the editor before using `godot_node set_many`.
+
+**Godot 4.4 only**
+
+- Closing scene tabs and capturing Output panel or editor-run output require 4.5+.
+  Export plugin output is unavailable. Snippet errors, failed waits and hot-reload parse
+  errors lack the error text or line number. For an editor you started yourself, the
+  addon detects a crash but cannot report the signal.
+- Save All and Play check every tab because Godot can rewrite all open scenes.
+  On Windows, saving a clean read-only scene can leave a `.tmp` copy beside the unchanged original.
+- Our tests with GUT 9.6 and GdUnit4 6.2 time out. The debugger pause-and-continue
+  test fails in about half of runs. The bundled manual covers 4.6 and 4.7, so 4.4 uses the 4.6 manual.
+
+</details>
 
 ## Working alongside the editor
 
-- `godot_files move` reopens saved scene tabs at their new paths on Godot 4.5+.
-  Save or close dirty tabs before moving them. On 4.4, close the tabs manually first.
-- If an open scene changes on disk, saves and editor play check for conflicts. Use
-  `godot_editor open` with `reload: true` to take the disk copy. Discarding dirty edits
-  requires `discard: true`. To keep the editor copy, save the scene with `overwrite: true`.
-- Check `godot_status` for `editor.dialogs`. Use `godot_editor dialog` with a listed button ID
-  and, if necessary, the exact title. File pickers, settings and unrecognized prompts stay manual.
-- `godot_import reimport` discovers new assets. Both `set` and `reimport` accept a folder, a
-  list of paths or a pattern. Files Godot has no importer for are left out unless named. Check
-  `failed` even after a partially successful import.
-- `godot_run start` with `background: true` starts a muted, rendered process without requesting
-  focus. Use simulated input. Window placement depends on the desktop. The launch adds a temporary
-  `override.cfg`, so it is refused in a project that has its own.
+### Saving and resolving conflicts
+
+Check `godot_editor state` for `unsaved_resources`, `unsaved_scripts` and `changed_on_disk`.
+Saving a scene or pressing Play can also write other script tabs and edited resources.
+Godot may reorder keys or sub-resources, change IDs and omit default values. Extra files
+appear in `also_saved` and have backups for `godot_session revert`.
+
+| Situation | What to do |
+| --- | --- |
+| A scene changed on disk | Use `godot_editor open` with `reload: true` to load the file. Add `discard: true` to discard unsaved edits. Use `godot_editor save` with `overwrite: true` to keep the editor copy. |
+| A stale resource warning | Compare copies with `godot_resource diff`, including scripts and nested resources. Use `godot_resource read` with `reload: true, discard: true` to load the file or `godot_resource save` with `overwrite: true` to keep the editor copy. |
+| A script edited both in a tab and on disk | Resolve the conflict in the editor first. `godot_editor stop` with `save: true` saves pending project scripts even when all scenes are clean. |
+| An editor prompt | Check `editor.dialogs` in `godot_status`. Use `godot_editor dialog` with a listed button ID and the exact title if needed. Handle file pickers, settings and unrecognized prompts manually. |
+
+On 4.6+ with autosave enabled, Play reloads a clean active scene changed on disk. If the
+global undo history changed since the last scene save, Play asks you to resolve the
+conflict first because saving a resource can rewrite the scene.
+
+### Files and imports
+
+- Save or close dirty tabs before `godot_files move`. On 4.5+ the editor reopens saved
+  scenes at their new paths. On 4.4, close the tabs first.
+- `godot_import reimport` discovers new assets. Both `set` and `reimport` accept a folder,
+  list of paths or pattern. Godot skips unsupported files unless named explicitly.
+  Check `failed` even after a partially successful import.
+- Without an editor, each `godot_resource create` call starts a fresh Godot process.
+  On 4.6+ new resources get a UID immediately.
+
+### Running and debugging
+
+- For a muted game that leaves focus with you, use `godot_run start` with `background: true`
+  and simulated input. Window placement depends on the desktop. This mode needs a temporary
+  `override.cfg` and refuses to replace an existing one.
+- Editor snippet runtime errors appear in the Output panel. Parse errors can also appear
+  there if the language server is unavailable to check syntax before compilation.
+- `godot_input block` releases held inputs and blocks desktop input from both you and the
+  agent. Omit `real: true` while blocked.
+
+## Engine and platform limits
+
+| Task | Limit or workaround |
+| --- | --- |
+| Position the editor's 3D camera | Godot exposes focus and view switching but no API for an arbitrary transform. |
+| Resize a game | If `godot_run start` reports `embedded: true`, the editor controls the game size. Use `mode: "process"` for a separate window. |
+| Profile script functions | Start the game from the editor. A separate process cannot reliably connect to the editor debugger for `godot_perf profile`. |
+| Send real input on Windows | Windows must allow the game window to take focus. The tool reports when Windows refuses. |
 
 ## Known gaps
 
-- **Godot 4.4:** features that need newer engine APIs say "requires Godot 4.5+" (closing
-  scenes, Output panel capture, editor-run output). Without 4.5's Logger, snippet errors, failing
-  wait conditions and hot-reload parse errors are reported without their text or line. The GUT
-  9.6 and GdUnit4 6.2 versions used by our tests do not run on 4.4 (the runs time out), export
-  plugin output is not captured on 4.4, the bundled manual covers 4.6 and 4.7 only (4.4 gets
-  the 4.6 manual), and the debugger's pause-and-continue test fails in about half the runs.
-  Before 4.6, GDScript cannot compile a copy of a script under its own path, so
-  `godot_game reload` and `godot_exec {action: "run", file}` fail on scripts with a `class_name`. Relative preloads work.
-- **Editor snippet errors.** Runtime errors appear in the Output panel. The language
-  server checks syntax before compilation. If it is unavailable, parse errors can also
-  reach the panel.
-- **Editor 3D camera:** can be focused and switched between views, not set to an arbitrary
-  transform (Godot has no API for it).
-- **Script profiling.** `godot_perf profile` lists script functions only for games started
-  from the editor. Process runs cannot reliably connect to the editor's debugger.
-- **Embedded games:** a game played in the editor's Game view gets its window size from the
-  editor and cannot resize it. `godot_run start` answers `embedded: true` then; `mode: "process"`
-  runs it in a window of its own.
-- **Saves write more than the scene:** Godot saves every loaded resource it considers edited, in
-  its own form (sub-resource and key order, ids, default values dropped). Those files are listed
-  as `also_saved` and backed up for `godot_session revert`. Check `godot_editor state` for
-  `unsaved_resources`, `unsaved_scripts` and `changed_on_disk`. Scene saves and Play can also
-  write unrelated script tabs. If a script changed both in its tab and on disk, resolve it
-  in the editor first. `stop {save: true}` saves pending project scripts even when no scene
-  is dirty. A `godot_resource read` that warns about a stale editor copy leaves the disk
-  change protected. Use `godot_resource diff` to compare stored values, including scripts
-  and nested resources. Choose `read {reload: true, discard: true}` to keep the file or
-  `save {overwrite: true}` to keep the editor copy. With autosave enabled on Godot 4.6+,
-  Play reloads a clean active scene changed on disk. If the editor's global undo history has changed since the last scene save,
-  Play asks you to resolve the conflict first because saving a resource can rewrite the scene.
-  Godot 4.4 can rewrite every open scene on save all and play, so both check every tab.
-  On Windows, 4.4 can leave a `.tmp` copy beside a clean read-only scene when it tries to
-  replace it. The original stays unchanged.
-- **Headless `godot_resource create`.** Without an editor, each call starts a fresh Godot.
-  On 4.6+ new files get a UID immediately. Earlier versions assign it on the next editor
-  save and require an open editor to replace a file that already has a UID.
-- **Headless `godot_exec`.** On Godot 4.6+, the addon restores existing `.tres` and
-  `.tscn` header UIDs when a snippet uses `ResourceSaver.save`. Godot can still omit
-  UIDs from external references. Prefer editor saves for binary files and older engines.
-  Check references with `godot_uid check` after a warning.
-- **Crash details:** an editor the developer started reports "crashed (signal N)" only on 4.5+;
-  on 4.4 the addon can note the crash but not its signal.
-- **Rolled-back batches:** a batch that fails, or that saves a resource file the server must back
-  up first (and is then repeated), is undone in each scene's own history. The editor's undo list
-  keeps one stale entry per such history, so one later Ctrl+Z there does nothing (Godot has no
-  API to remove it).
-- **Input blocking:** `godot_input block` keeps the developer's keys and buttons out of the game's
-  nodes and polled `Input` state, but a blocked press still counts for `is_action_just_pressed`
-  for one frame. Blocking releases held input the game window has already received.
-  It also blocks the agent's desktop input. Omit `real: true` while blocked.
-- **Windows:** lightmap baking is not verified there (the CI runner has no Vulkan GPU). Real input
-  (`real: true`) needs the game window to be allowed to the foreground; Windows sometimes refuses,
-  and the call then says so.
+- **Headless saves.** On 4.6+, `godot_exec` restores existing `.tres` and `.tscn` header UIDs
+  after `ResourceSaver.save`, but external references can still lose UIDs. Run
+  `godot_uid check` after a warning. Prefer editor saves for binary files and older engines.
+- **Undo after rollback.** A failed batch or a retry to back up a resource can leave one
+  empty undo step per affected scene. When Ctrl+Z reaches that step, nothing changes.
+- **Input blocking.** A blocked press can still trigger `is_action_just_pressed` for one
+  frame even though game nodes and polled input do not receive it.
 
 ## How it works
 
@@ -216,6 +229,11 @@ The executable and archive are in `dist/`. To run directly from the checkout, us
 `node server/src/main.ts`. The server lives in `server/src/` and the editor and runtime
 plugins live in `addons/godot_mcp/`.
 
+## Releases
+
+[GitHub releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases)
+include the Linux and Windows archives and the corresponding [changelog](CHANGELOG.md) entry.
+
 ## Contributions
 
 I publish source snapshots with releases. Bug reports and feature requests are welcome.
@@ -231,6 +249,8 @@ Companies (including one-person companies) and anyone working on their behalf ne
 written agreement before evaluation, internal use or integration.
 [Open a licensing inquiry](https://github.com/Rui-Duarte-Oliveira/GodotMCP/issues/new?title=Licensing%20inquiry)
 with a business contact. Keep confidential details out of public issues.
+
+## Third-party licenses
 
 [Third-party components](THIRD_PARTY_NOTICES.md) and the [Godot manuals](docs-data/ATTRIBUTION.md)
 retain their own licenses.
