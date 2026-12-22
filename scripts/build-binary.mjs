@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds the single-file program for this system (a Node single executable application) and the
-// archive users download: dist/godot-mcp-<version>-linux-x64.tar.gz or …-windows-x64.zip.
+// archive users download: dist/godot-mcp-<version>-linux-x64.tar.gz, …-macos-arm64.tar.gz or
+// …-windows-x64.zip.
 // Usage: npm run build
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -23,18 +24,24 @@ import { writeNotices } from "./notices.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const WINDOWS = process.platform === "win32";
+const MACOS = process.platform === "darwin";
 
 const pinned = readFileSync(join(root, ".node-version"), "utf8").trim();
 if (process.version !== `v${pinned}`) {
   console.error(`Build with Node ${pinned} (currently ${process.version}) using node scripts/provision-toolchain.mjs.`);
   process.exit(1);
 }
-if (process.arch !== "x64" || !(WINDOWS || process.platform === "linux")) {
-  console.error(`Builds run on Linux x64 or Windows x64, not ${process.platform} ${process.arch}.`);
+// Node's single executable applications do not support macOS on x64.
+const system = { "linux-x64": "linux-x64", "win32-x64": "windows-x64", "darwin-arm64": "macos-arm64" }[
+  `${process.platform}-${process.arch}`
+];
+if (!system) {
+  console.error(
+    `Builds run on Linux x64, Windows x64 or macOS on Apple silicon, not ${process.platform} ${process.arch}.`,
+  );
   process.exit(1);
 }
 
-const system = WINDOWS ? "windows-x64" : "linux-x64";
 const dist = join(root, "dist");
 const build = join(dist, "build");
 const programName = WINDOWS ? "godot-mcp.exe" : "godot-mcp";
@@ -62,7 +69,7 @@ const koffiNative = join(
   "koffi",
   "build",
   "koffi",
-  WINDOWS ? "win32_x64" : "linux_x64",
+  `${process.platform}_${process.arch}`,
   "koffi.node",
 );
 const files = [...filesUnder(join(root, "addons", "godot_mcp")), ...filesUnder(join(root, "docs-data"))]
@@ -100,9 +107,13 @@ step(`blob: ${mb(readFileSync(blobFile).length)}`);
 const fresh = join(build, programName);
 copyFileSync(process.execPath, fresh);
 if (!WINDOWS) chmodSync(fresh, 0o755);
+// Adding the blob breaks Node's signature, and Apple silicon runs only signed programs.
+if (MACOS) execFileSync("codesign", ["--remove-signature", fresh]);
 await inject(fresh, "NODE_SEA_BLOB", readFileSync(blobFile), {
   sentinelFuse: "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
+  ...(MACOS ? { machoSegmentName: "NODE_SEA" } : {}),
 });
+if (MACOS) execFileSync("codesign", ["--sign", "-", fresh]);
 renameSync(fresh, program);
 step(`program: ${program} (${mb(readFileSync(program).length)})`);
 
@@ -130,6 +141,10 @@ if (WINDOWS) {
   execFileSync(tar, ["-a", "-cf", archive, "-C", stage, ...members]);
 } else {
   // Owner 0: the archive must not carry the builder's user name.
-  execFileSync("tar", ["-czf", archive, "--owner=0", "--group=0", "--numeric-owner", "-C", stage, ...members]);
+  const owner = MACOS ? ["--uid", "0", "--gid", "0"] : ["--owner=0", "--group=0"];
+  execFileSync("tar", ["-czf", archive, ...owner, "--numeric-owner", "-C", stage, ...members], {
+    // Without this, macOS adds a "._" file for each file's extended attributes.
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
 }
 step(`archive: ${archive} (${mb(readFileSync(archive).length)})`);

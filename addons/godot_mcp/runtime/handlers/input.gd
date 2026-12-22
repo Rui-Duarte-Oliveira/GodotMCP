@@ -15,7 +15,8 @@ const BUTTONS := {
 const SPECIAL_CHARS := {"\n": KEY_ENTER, "\t": KEY_TAB, "\b": KEY_BACKSPACE}
 
 var rt: McpRuntimeCore
-var _found_label := ""
+## The Control that the last point of _point was taken from, else null.
+var _target: Control = null
 var _holds := McpInputHolds.new()
 
 
@@ -133,6 +134,8 @@ func mouse(p: Dictionary) -> Variant:
 	var at: Variant = _point(p, "pos")
 	if typeof(at) == TYPE_DICTIONARY:
 		return at
+	var target := _target
+	var target_name := Game.label(rt.get_tree(), target) if target != null else ""
 	var state := str(p.get("state", "tap"))
 	var button := int(BUTTONS.get(str(p.get("button", "left")), 0))
 	if button == 0:
@@ -142,6 +145,7 @@ func mouse(p: Dictionary) -> Variant:
 		await _frames(1)
 		return {"moved": _vec_text(at)}
 	await _frames(1)
+	var cover := _cover(target) if is_instance_valid(target) else ""
 	var clicks := 2 if state == "double" else 1
 	if state == "double":
 		state = "tap"
@@ -157,7 +161,12 @@ func mouse(p: Dictionary) -> Variant:
 		"clicked" if state == "tap" else state: _vec_text(at), "button": p.get("button", "left"),
 	}
 	if p.has("text") and not p.has("pos") and not p.has("node"):
-		out.node = _found_label
+		out.node = target_name
+	if not cover.is_empty():
+		out.warning = (
+			"%s took this click, not %s; move or hide it, or set its mouse_filter to ignore."
+			% [cover, target_name]
+		)
 	return out
 
 
@@ -459,9 +468,21 @@ func _plain_keycode(c: String) -> int:
 	return KEY_NONE
 
 
+## The Control under the pointer when it keeps a click from `target`, else "". A target that ignores
+## the mouse, such as a Label on a Button, leaves the click to what it is drawn on.
+func _cover(target: Control) -> String:
+	var hovered := target.get_viewport().gui_get_hovered_control()
+	if hovered == null or hovered == target or target.is_ancestor_of(hovered):
+		return ""
+	if target.mouse_filter == Control.MOUSE_FILTER_IGNORE and target.is_greater_than(hovered):
+		return ""
+	return Game.label(rt.get_tree(), hovered)
+
+
 ## A viewport point from `<key>`: a Vector2 literal, or a node path (its center); `pos` also
 ## falls back to the `node` parameter.
 func _point(p: Dictionary, key: String) -> Variant:
+	_target = null
 	var raw: Variant = p.get(key)
 	if raw == null and key == "pos" and p.has("node"):
 		return _node_center(str(p.node))
@@ -495,7 +516,7 @@ func _text_center(text: Variant) -> Variant:
 				% text
 			)
 		)
-	_found_label = Game.label(rt.get_tree(), hits[0])
+	_target = hits[0]
 	return Controls.visible_rect(hits[0]).get_center()
 
 
@@ -505,6 +526,7 @@ func _node_center(path: String) -> Variant:
 		return n
 	if n is Control:
 		var c: Control = n
+		_target = c
 		return c.get_global_transform_with_canvas() * (c.size / 2.0)
 	if n is Node2D:
 		var n2: Node2D = n

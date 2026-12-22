@@ -61,12 +61,14 @@ export default defineTool({
       },
       example: { path: "res://textures", values: { "compress/mode": "Lossless" } },
       edits: true,
+      long: true,
       run: async (a, ctx) => setImports(ctx, a),
     },
     reimport: {
       desc: "Import new or existing assets by file, folder, paths, glob, importer or failed: true.",
       params: selection,
       edits: true,
+      long: true,
       run: async (a, ctx) => reimportSelection(ctx, a),
     },
     defaults: {
@@ -110,6 +112,7 @@ export default defineTool({
       },
       example: { path: "res://audio/music.wav", value: true, mode: "forward", begin: 0, end: 44100 },
       edits: true,
+      long: true,
       run: async (a, ctx) => setLoop(ctx, a),
     },
     list: {

@@ -4,8 +4,8 @@ import { basename, join } from "node:path";
 import { payloadRoot } from "../assets.ts";
 import { projectEngineFeature } from "../config.ts";
 import { ProjectIndex } from "../project/refs.ts";
-import { runToEnd } from "../procs.ts";
 import type { Ctx } from "../context.ts";
+import { headlessImport } from "../editor/launch.ts";
 import { fail } from "../errors.ts";
 import { getCfg, parseCfg, sectionKeys, setCfg } from "../project/cfg.ts";
 import { imageSize } from "../project/fileops.ts";
@@ -338,7 +338,8 @@ export async function setImports(ctx: Ctx, a: Change) {
   const { edits, switchTo } = prepareImports(ctx, a);
   if (!edits.length) return { changed: [], reimported: [] };
   if (ctx.editor.running) await ctx.editor.connect();
-  await ctx.files.writeMany(edits);
+  // The editor's scan would import the assets once before the reimport below does.
+  await ctx.files.writeMany(edits, a.reimport === false);
 
   const changed = (saved: typeof edits) => saved.flatMap((e) => e.keys.map((key) => e.asset + ":" + key));
   if (a.reimport === false) return { changed: changed(edits) };
@@ -355,10 +356,13 @@ export async function setImports(ctx: Ctx, a: Change) {
       switchTo,
     );
   } catch (error) {
+    const message = (error as Error).message.replace(/\.?$/, ".");
+    // Paused, reloaded or disconnected, the editor goes on importing with the new settings.
+    if (ctx.editor.running)
+      fail(`${message} The new import settings stay because the editor may still be importing with them.`);
     const old = await restore(edits);
     if (!old.length) throw error;
     // Another import right away would likely fail the same way.
-    const message = (error as Error).message.replace(/\.?$/, ".");
     fail(
       `${message} The old import settings are back; run godot_import reimport on ${listed(old)} to rebuild the assets.`,
     );
@@ -437,22 +441,19 @@ async function importBatch(ctx: Ctx, paths: string[], expected?: string): Promis
         const reply = await ctx.editor.call<{ errors: string[]; completed: string[] }>(
           "import.reimport",
           { paths },
-          600000,
+          Infinity,
         );
         errors = reply.errors ?? [];
         completed = new Set(reply.completed);
       } else {
-        const bin = ctx.godotBin();
+        // Fails without a binary, before any cache is invalidated.
+        ctx.godotBin();
         for (const [path, file] of before) {
           const cache = invalidate(ctx, path, file);
           if (cache) caches.set(path, cache);
         }
-        const godot = await runToEnd(bin, ["--headless", "--import", "--path", ctx.project.root], {
-          cwd: ctx.project.root,
-          env: { ...process.env, GODOT_MCP_WORKER: "1" },
-          timeoutMs: 600000,
-        });
-        if (godot.timedOut) fail("Importing took over 10 minutes; start the editor and retry.");
+        const godot = await headlessImport(ctx);
+        if (godot.timedOut) fail("Importing took over an hour; start the editor and retry.");
         errors = (godot.stderr + "\n" + godot.stdout).split("\n").filter((l) => /error|failed/i.test(l));
         if (godot.code !== 0) fail(`Godot import exited with ${godot.code}; ${errors[0] ?? "check the import log."}`);
       }

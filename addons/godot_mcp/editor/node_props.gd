@@ -73,10 +73,11 @@ func get_props(p: Dictionary) -> Variant:
 	var n: Node = t[1]
 	var prop := str(p.get("property", ""))
 	if not prop.is_empty():
-		var info := _info(root, n, prop)
+		var info := _info(root, n, prop, false)
 		if ctx.is_err(info):
 			return info
 		return {"value": ctx.out(n.get_indexed(NodePath(prop)))}
+	ctx.check_script(n)
 	var cache := {}
 	var props := {}
 	for info in n.get_property_list():
@@ -187,7 +188,13 @@ func set_many_file(p: Dictionary) -> Variant:
 
 func _edit_scene_copy(root: Node, path: String, p: Dictionary, plan: Dictionary) -> Dictionary:
 	var out := _summary(plan)
-	if plan.edits.is_empty() or bool(p.get("dry_run", false)):
+	if plan.edits.is_empty():
+		return out
+	var binary := path.get_extension().to_lower() == "scn"
+	var uid := ResourceLoader.get_resource_uid(path) if binary else ResourceUID.INVALID_ID
+	if uid != ResourceUID.INVALID_ID and not ResourceSaver.has_method("set_uid"):
+		return ctx.err("Open %s in the editor to preserve its UID on this Godot version." % path)
+	if bool(p.get("dry_run", false)):
 		return out
 	for edit in plan.edits:
 		(edit[0] as Node).set_indexed(NodePath(str(p.property)), edit[1])
@@ -198,13 +205,10 @@ func _edit_scene_copy(root: Node, path: String, p: Dictionary, plan: Dictionary)
 
 	DirAccess.make_dir_recursive_absolute(TMP_DIR)
 	var tmp := "%s/set_many_%d" % [TMP_DIR, Time.get_ticks_usec()]
-	if path.get_extension().to_lower() == "scn":
+	if binary:
 		# Older servers read every temporary file as UTF-8.
 		if not p.has("compressed"):
 			return ctx.err("Update the MCP server before editing closed binary scenes.")
-		var uid := ResourceLoader.get_resource_uid(path)
-		if uid != ResourceUID.INVALID_ID and not ResourceSaver.has_method("set_uid"):
-			return ctx.err("Open %s in the editor to preserve its UID on this Godot version." % path)
 		tmp += ".scn"
 		var flags := ResourceSaver.FLAG_COMPRESS if p.compressed else 0
 		error = ResourceSaver.save(result, tmp, flags)
@@ -246,6 +250,7 @@ func list_props(p: Dictionary) -> Variant:
 		return t[0]
 	var root: Node = t[0]
 	var n: Node = t[1]
+	ctx.check_script(n)
 	var pattern := str(p.get("name", ""))
 	var limit := int(p.get("limit", 40))
 	var offset := int(p.get("offset", 0))
@@ -293,10 +298,14 @@ func default_value(root: Node, n: Node, prop: String, cache: Dictionary) -> Vari
 	return {"_none": true}
 
 
-## Property info for "prop" or "prop:sub", or an error Dictionary with a "did you mean".
-func _info(root: Node, n: Node, prop: String) -> Dictionary:
+## Property info for "prop" or "prop:sub", or an error Dictionary with a "did you mean". A script
+## that cannot reload blocks an edit. A read still gets the value the editor has.
+func _info(root: Node, n: Node, prop: String, editing: bool = true) -> Dictionary:
 	var base := prop.get_slice(":", 0)
+	var checked := ctx.check_script(n, base)
 	var info := Value.property_info(n, base)
+	if ctx.is_err(checked) and (editing or info.is_empty()):
+		return checked
 	if not info.is_empty():
 		return info
 	var best := ""
@@ -344,16 +353,21 @@ func _plan(root: Node, p: Dictionary) -> Dictionary:
 	if not filters.any(func(k: String) -> bool: return not str(p.get(k, "")).is_empty()):
 		return ctx.err("Pass at least one filter: type, name, group or script.")
 	var prop := str(p.get("property", ""))
+	var base := prop.get_slice(":", 0)
 	var edits: Array = []
 	var matched := 0
 	var skipped: Array = []
 	for n in SceneOps.select(root, root, p):
-		if Value.property_info(n, prop.get_slice(":", 0)).is_empty():
+		var checked := ctx.check_script(n, base)
+		var info := Value.property_info(n, base)
+		if ctx.is_err(checked):
+			if not info.is_empty():
+				return checked
+			skipped.append("%s: %s" % [ctx.rel(root, n), checked._error])
+		if info.is_empty():
 			continue
 		matched += 1
-		var parsed := _parse(
-			root, n, prop, Value.property_info(n, prop.get_slice(":", 0)), p.get("value")
-		)
+		var parsed := _parse(root, n, prop, info, p.get("value"))
 		if parsed.has("_error"):
 			skipped.append("%s: %s" % [ctx.rel(root, n), parsed._error])
 			continue

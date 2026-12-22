@@ -103,9 +103,9 @@ export function read(ctx: Ctx, path: string, start?: number, end?: number): Reco
     const bytes = readFileSync(abs);
     return { path: res, type: "image", bytes: bytes.length, ...imageSize(bytes, e) };
   }
-  const head = readFileSync(abs).subarray(0, 8192);
-  if (head.includes(0)) return { path: res, binary: true, bytes: ctx.files.readBytes(res).length };
-  const lines = ctx.files.read(res).split("\n");
+  const bytes = ctx.files.readBytes(res);
+  if (e === "ogv" || bytes.subarray(0, 8192).includes(0)) return { path: res, binary: true, bytes: bytes.length };
+  const lines = bytes.toString("utf8").split("\n");
   if (lines.at(-1) === "") lines.pop();
   const from = Math.max(1, start ?? 1);
   let to = Math.min(lines.length, end ?? lines.length);
@@ -150,7 +150,7 @@ export function search(
   const matches: string[] = [];
   let total = 0;
   const files = select(ctx, a.path, undefined, a.type).filter(
-    (f) => a.type || SEARCH_EXTS.has(ext(f)) || f.endsWith("project.godot"),
+    (f) => ext(f) !== "ogv" && (a.type || SEARCH_EXTS.has(ext(f)) || f.endsWith("project.godot")),
   );
   for (const file of files) {
     let text: string;

@@ -3,6 +3,7 @@ extends RefCounted
 ## Project commands (res://mcp/commands.gd) run inside the editor. The script needs @tool here.
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
+const McpCommands := preload("res://addons/godot_mcp/runtime/handlers/ext.gd")
 const Value := preload("res://addons/godot_mcp/core/value.gd")
 const COMMANDS := "res://mcp/commands.gd"
 
@@ -33,9 +34,9 @@ func call_command(p: Dictionary) -> Variant:
 		)
 	if instance is Node:
 		EditorInterface.get_base_control().add_child(instance)
-	var result: Variant = await instance.callv(name, args)
+	var result := await McpCommands.invoke(instance, name, args)
 	_free(instance)
-	return {"result": Value.to_json(result)}
+	return result
 
 
 ## The commands script, freshly loaded and ready to run in the editor, or an error.

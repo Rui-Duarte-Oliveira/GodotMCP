@@ -32,8 +32,9 @@ edit from its in-memory copy, and a manual copy can leave references pointing to
 | `.uid` sidecars, `uid://` references | `godot_uid`; they follow a file in `godot_files move` |
 | `project.godot` | `godot_project` |
 | `export_presets.cfg` | `godot_project` (`preset_edit`) |
-| translation `.csv` | `godot_l10n` |
-| anything under `.godot/` | nothing; it is Godot's cache |
+| translation `.csv` | `godot_l10n set` for one key or `set_many` for a batch |
+| `.godot/mcp/` | `godot_session usage` and `cleanup` for generated captures |
+| other files under `.godot/` | Leave Godot’s cache alone. |
 
 ### 2. Move, rename and delete with `godot_files`
 
@@ -41,10 +42,17 @@ Use `move` to carry sidecars and update references. Before `delete`, check `usag
 `godot_deps` `impact`. References from files you keep block deletion. Pass related files
 together with `delete {paths: [...]}`. Use `restore` to recover files the server deleted.
 
+For an asset audit, page `godot_deps unused` until both `next_offset` and
+`named_elsewhere_next_offset` disappear. Repeat with `transitive: true` and no type filter.
+Check dynamic loads and manifests before proposing deletions. Get separate approval to delete.
+
 For a new UID, use `godot_resource` `duplicate` or `godot_scene` `save_as`. To bring in
 another project's files and sidecars, use `godot_files` `copy_from`. A connected editor
 imports them. Otherwise start the editor before loading new assets. After an outside copy,
 use `godot_editor {action: "rescan"}`.
+
+When a call answers `running`, an import or editor start is still at work. Call
+`godot_editor {action: "wait"}` until it returns the result. Other edits are refused until then.
 
 ### 3. Scripts change through `godot_script`
 
@@ -55,7 +63,9 @@ them together and then type-checks them. A type error leaves the patch on disk.
 
 After an unavoidable outside edit, run `godot_validate`. It reloads changed scripts from disk
 without a separate `rescan`. Report the edit even if `godot_session` omits it from `outside`.
-A direct edit creates no session backup.
+A direct edit creates no session backup. Edits to a resource or to a property a script declares
+check that GDScript and its bases. If a reload fails, fix the script before retrying. Check
+`failed_scripts` on `godot_editor rescan`.
 
 A script with unsaved changes in the script editor is the developer's: server writes to it are
 refused. Scene saves and Play can write those edits. If the file also changed on disk,
@@ -79,6 +89,10 @@ for project code. Snippets are logged and have no automatic undo or session back
 Headless `ResourceSaver.save` keeps existing `.tres` and `.tscn` header UIDs on Godot 4.6+.
 Prefer editor saves for binary files and older engines. Run `godot_uid check` after a UID warning.
 Use `godot_files` `write` for plain text such as a README.
+
+A snippet you keep repeating, such as a cheat or a test setup, belongs in
+`res://mcp/commands.gd` as a function with a `##` comment. Add it if the task allows new
+project files, then use `godot_ext` `call`.
 
 ### 6. Save on purpose
 
@@ -128,8 +142,9 @@ before committing.
 - **Session.** An editor call, file write or game input can start a session. Look for the Stop
   button in the editor and file backups under `.godot/mcp/backup/`. It ends after a quiet period, on
   `godot_session {action: "end"}`, or when you disconnect, with a toast that counts your edits.
-  Ending it releases game input you hold or block. For earlier sessions, `status` lists
-  files and `end` gives counts. `revert` takes one session at a time.
+  Ending it releases game input you hold or block. Review `outside_count` first. Use
+  `paths {session, kind: "outside"}` or `kind: "files"` for full lists in this connection,
+  even after `end`. Follow `next_offset`. `revert` takes one session at a time.
 - **Without an editor.** Text and project-level work runs without one: files, scripts, the
   language server, validation, refactors, dependencies, uids, tests, export, docs, and games in
   `process` mode. Scene, node and most resource edits need an editor: connect to the developer's,
@@ -169,9 +184,9 @@ before committing.
 
 | Tool | Use it for |
 | --- | --- |
-| `godot_status` | First call of a task: engine version, project, editor connection, addon state, running games, session. |
+| `godot_status` | First call of a task: engine version, project, editor connection, addon state, version mismatches, what is `running`, games, session, and the project commands that `godot_ext` can call. |
 | `godot_help` | Every action of a tool (`tool` alone), or the parameters of one action. The authority on arguments. |
-| `godot_docs` | Offline class reference and manual for the project's engine version; which version has an API. |
+| `godot_docs` | Offline class reference and manual for the project’s engine. API diff defaults to 4.7 → 4.8. |
 
 ### Project and files
 
@@ -187,8 +202,8 @@ before committing.
 
 | Tool | Use it for |
 | --- | --- |
-| `godot_editor` | Start, stop, restart, connect; open, close and save scenes; selection, inspector, main screen, viewport camera; undo and redo; `rescan`; editor screenshot, output and errors. |
-| `godot_session` | Status, `end`, `revert`. |
+| `godot_editor` | Start, stop, restart, connect; open, close and save scenes; selection, inspector, main screen, viewport camera; undo and redo; `rescan`; `wait` for a call that answered `running`; editor screenshot, output and errors. |
+| `godot_session` | `status`, `paths`, `end`, `revert`, disk `usage` and `cleanup` of old captures and backups (automatic once per connection; preview by default). |
 | `godot_exec` | GDScript in the editor, the game, or a fresh headless Godot (`target: "headless"`, with `args` and `env`) for plain-data and non-`@tool` project code. For inspection and for what no action covers, not a shortcut around the tools. |
 
 ### Scenes
@@ -198,7 +213,7 @@ before committing.
 | `godot_scene` | Read a tree (filtered, paged); create, save, save as; instance and inherit scenes; diff two scene files; find nodes in every scene. |
 | `godot_node` | Add, delete, duplicate, rename, reparent, reorder; get, set and reset properties (`props` lists what a node has); groups, metadata, script, owner, editable children, unique names; `set_many` across nodes and scenes. |
 | `godot_signal` | Connections saved in a scene: connect, disconnect, list; the project-wide signal graph. |
-| `godot_ui` | Control layout: anchor presets, size flags, theme overrides, focus neighbours; the off-screen and overlap audit. |
+| `godot_ui` | Control layout: anchor presets, size flags, theme overrides, focus neighbours; the audit of off-screen, overlapping and covered Controls. |
 
 ### Code
 
@@ -222,7 +237,7 @@ before committing.
 | `godot_shader` | `.gdshader` files, ShaderMaterial uniforms, VisualShader graphs. |
 | `godot_particles` | GPU and CPU particles and their process material. |
 | `godot_audio` | Buses and effects, AudioStreamPlayers, missing and unused audio. |
-| `godot_l10n` | Translation keys, locales, the per-locale text overflow audit. |
+| `godot_l10n` | Translation keys, locales and text overflow audit. Use `set_many` with `entries: [{name, values}, …]` for one CSV write and reimport. |
 | `godot_3d` | Meshes, materials, lights, Environment, cameras, CSG, GridMap, bakes. |
 | `godot_physics` | Bodies, collision shapes, layers and masks by name, navigation, live path queries. |
 | `godot_import` | Bulk import options, named choices and importer changes with a real reimport, importer defaults, audio loops, image metadata. |
@@ -235,11 +250,11 @@ before committing.
 | `godot_game` | The running tree and visibility checks, get, set, call, emit, pause, step, watch, wait (a condition, a signal or plain `seconds`), `near`, `tree` (`group`); `reload` hot-reloads changed scripts and resources. |
 | `godot_input` | Actions, keys, mouse, touch, text, click by text, list visible controls with `find`; record and replay; `block` and `release`. |
 | `godot_scenario` | Input, waits, asserts and screenshots in one call; `soak` repeats it with an error, FPS and leak report. |
-| `godot_capture` | Game screenshots with optional `debug_draw` (staged: `from` a marker, or `frame` a node to fit it in view), tiles, frame sequences, recordings, visual baselines. |
+| `godot_capture` | Full-size PNGs with fitted inline previews (`max` defaults to 960), optional `debug_draw` (staged: `from` a marker, or `frame` a node to fit it in view), tiles, frame sequences, recordings, visual baselines. |
 | `godot_logs` | Game output and errors with script stacks, since the last read. |
 | `godot_debug` | Breakpoints, wait for a break, stack and locals, eval, step. |
-| `godot_perf` | Monitors, frame profile, object snapshots and leak diff, spikes, shader stutter; `profile` and `spikes` take `code` to measure the hitch a snippet causes. |
-| `godot_ext` | Commands the project defines in `res://mcp/commands.gd` (cheats, test setups). |
+| `godot_perf` | Monitors, frame profile with 1% lows, snapshot counts and memory deltas, current `orphans`, spikes and shader stutter. `profile` and `spikes` take `code` to measure a hitch. |
+| `godot_ext` | Commands the project defines in `res://mcp/commands.gd` (cheats, test setups). `timeout` defaults to 120 s. |
 | `godot_export` | Presets, release, debug, pack and patch builds, export templates. |
 
 ## Choosing between tools
@@ -252,8 +267,9 @@ before committing.
 - **A specialised node or resource** (animation, tile map, particles, theme, audio bus) goes to
   its content tool before `godot_node` or `godot_resource`: the content tool knows the type's
   structure.
-- **Renames.** One symbol in code is `godot_code` `rename`. A name that also lives in scenes (node
-  path, signal, exported property, `class_name`) is `godot_refactor`.
+- **Renames.** One symbol in code is `godot_code` `rename`, which also changes the scene
+  connections that call a renamed method. Another name that lives in scenes (node path, signal,
+  exported property, `class_name`) is `godot_refactor`.
 - **Searching.** Text is `godot_files` `search`; nodes by type, group or script are `godot_scene`
   `find`; code symbols are `godot_code` `references`.
 - **Editor state or game state.** `godot_node` changes what is saved; `godot_game` changes the

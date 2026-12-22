@@ -65,6 +65,7 @@ export default defineTool({
       desc: "Bake a NavigationRegion2D/3D, OccluderInstance3D or LightmapGI (lightmaps need a visible editor/GPU).",
       params: { scene, node },
       edits: true,
+      long: true,
       run: async (args, ctx) => editorSaving(ctx, "3d.bake", args, { timeoutMs: 600000 }),
     },
   },

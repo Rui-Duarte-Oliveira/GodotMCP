@@ -119,24 +119,43 @@ export function entries(file: CsvFile): Array<Record<string, string>> {
   });
 }
 
-/** Adds or edits one key; only that record's text changes. */
-export function setKey(file: CsvFile, key: string, values: Record<string, string>): { text: string; added: boolean } {
+/** Rewrite just the affected records, keeping quoting and newlines elsewhere. */
+export function setKeys(file: CsvFile, changes: { name: string; values: Record<string, string> }[]) {
   const { csv } = file;
   const header = csv.rows[0]?.fields ?? [];
-  for (const loc of Object.keys(values)) {
-    if (!header.slice(1).includes(loc))
-      fail(`${file.path} has no locale "${loc}"; locales: ${locales(csv).join(", ")} (add one with add_locale).`);
+  // Godot skips columns starting with "_", but their notes can be edited like a translation.
+  const columns = header.slice(1);
+  const pending = new Map<string, Record<string, string>>();
+  for (const { name, values } of changes) {
+    if (!name.trim() || /[\r\n]/.test(name)) fail("name must be a non-empty single-line key.");
+    if (pending.has(name)) fail(`Duplicate key "${name}"; combine its translations in one entry.`);
+    if (!Object.keys(values).length) fail(`Pass at least one translation for "${name}".`);
+    for (const loc of Object.keys(values))
+      if (!columns.includes(loc))
+        fail(`${file.path} has no locale "${loc}"; locales: ${locales(csv).join(", ")} (add one with add_locale).`);
+    pending.set(name, values);
   }
-  const row = csv.rows.slice(1).find((r) => r.fields[0] === key);
-  if (row) {
+  let text = "";
+  let at = 0;
+  for (const row of csv.rows.slice(1)) {
+    const key = row.fields[0]!;
+    const values = pending.get(key);
+    if (!values) continue;
     const cells = header.map((loc, c) =>
-      c > 0 && loc in values ? quoteField(values[loc]!, csv.delimiter) : (row.raw[c] ?? ""),
+      c > 0 && Object.hasOwn(values, loc) ? quoteField(values[loc]!, csv.delimiter) : (row.raw[c] ?? ""),
     );
-    return { text: csv.text.slice(0, row.start) + cells.join(csv.delimiter) + csv.text.slice(row.end), added: false };
+    text += csv.text.slice(at, row.start) + cells.join(csv.delimiter);
+    at = row.end;
+    pending.delete(key);
   }
-  const cells = header.map((loc, c) => quoteField(c === 0 ? key : (values[loc] ?? ""), csv.delimiter));
-  const body = csv.text.endsWith("\n") || csv.text === "" ? csv.text : csv.text + csv.newline;
-  return { text: body + cells.join(csv.delimiter) + csv.newline, added: true };
+  text += csv.text.slice(at);
+  if (pending.size && text && !text.endsWith("\n")) text += csv.newline;
+  for (const [key, values] of pending) {
+    text +=
+      header.map((loc, c) => quoteField(c === 0 ? key : (values[loc] ?? ""), csv.delimiter)).join(csv.delimiter) +
+      csv.newline;
+  }
+  return { text, added: pending.size };
 }
 
 export function removeKey(file: CsvFile, key: string): string {

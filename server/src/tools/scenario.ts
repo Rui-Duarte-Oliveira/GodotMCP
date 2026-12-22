@@ -160,7 +160,10 @@ export default defineTool({
       params: {
         run,
         steps,
-        max: z.number().optional().describe("Longest edge of returned screenshots, default 1280"),
+        max: z
+          .number()
+          .optional()
+          .describe("Longest edge of inline screenshot previews, default 960. PNGs stay full size"),
         screenshot_on_fail: z.boolean().optional().describe("Default true"),
       },
       example: {
@@ -174,7 +177,7 @@ export default defineTool({
       run: async (args, ctx) => {
         const list = parseSteps(args.steps);
         const runId = ctx.runs.get(args.run).id;
-        const max = args.max ?? 1280;
+        const max = args.max ?? 960;
         const shots: string[] = [];
         const images: RawResult["content"] = [];
         const started = Date.now();

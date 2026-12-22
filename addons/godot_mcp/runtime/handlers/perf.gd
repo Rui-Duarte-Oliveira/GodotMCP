@@ -38,7 +38,12 @@ func setup() -> void:
 
 
 func methods() -> Dictionary:
-	return {"perf.monitors": monitors, "perf.frames": frames, "perf.objects": objects}
+	return {
+		"perf.monitors": monitors,
+		"perf.frames": frames,
+		"perf.objects": objects,
+		"perf.orphans": orphans,
+	}
 
 
 ## Without names: a compact summary in friendly units, with the root viewport's draw calls,
@@ -158,6 +163,7 @@ func frames(p: Dictionary) -> Variant:
 		kinds[kind] = int(kinds_after[kind]) - int(kinds_before.get(kind, 0))
 	return {
 		"frame_ms": frame_ms,
+		"capped": frame_ms.size() == MAX_FRAMES,
 		"process_ms": process_ms,
 		"render_ms": render_ms,
 		"compile_start": compile_start,
@@ -192,6 +198,7 @@ func objects(_p: Dictionary) -> Variant:
 			"resources": int(_mon("object_resource_count")),
 		},
 		"tree": tree_counts,
+		"memory_bytes": _memory(),
 	}
 	if ClassDB.class_has_method("Node", "get_orphan_node_ids"):
 		var orphan_counts := {}
@@ -201,6 +208,42 @@ func objects(_p: Dictionary) -> Variant:
 				_count(orphan_counts, orphan)
 		out["orphans"] = orphan_counts
 	return out
+
+
+func _memory() -> Dictionary:
+	var memory := {}
+	for key: String in [
+		"memory_static",
+		"render_video_mem_used",
+		"render_texture_mem_used",
+		"render_buffer_mem_used",
+	]:
+		var available := _monitors.has(key)
+		if key.begins_with("render_") and DisplayServer.get_name() == "headless":
+			available = false
+		memory[key] = int(_mon(key)) if available else null
+	return memory
+
+
+func orphans(p: Dictionary) -> Dictionary:
+	if not ClassDB.class_has_method("Node", "get_orphan_node_ids"):
+		return rt.err("Use Godot 4.6+ in a debug run to inspect orphan nodes.")
+	var rows: Array[Dictionary] = []
+	for id: int in rt.call("get_orphan_node_ids"):
+		var node := instance_from_id(id) as Node
+		if node == null:
+			continue
+		var script := node.get_script() as Script
+		rows.append({
+			"id": str(id),
+			"class": node.get_class(),
+			"name": str(node.name),
+			"script": script.resource_path if script else "",
+			"queued": node.is_queued_for_deletion(),
+		})
+		if rows.size() >= int(p.get("limit", 5)):
+			break
+	return {"current": rows}
 
 
 func _mon(name: String) -> float:

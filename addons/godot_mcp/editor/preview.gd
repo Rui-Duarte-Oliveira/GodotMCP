@@ -69,7 +69,7 @@ func preview(p: Dictionary) -> Variant:
 			maxi(1, roundi(image.get_width() * scale)), maxi(1, roundi(image.get_height() * scale))
 		)
 	DirAccess.make_dir_recursive_absolute(OUT)
-	var file := "%s/preview-%d.png" % [OUT, Time.get_ticks_usec()]
+	var file := str(p.get("output", "%s/preview-%d.png" % [OUT, Time.get_ticks_usec()]))
 	if image.save_png(file) != OK:
 		return ctx.err("Cannot save the preview; check permissions on %s." % OUT)
 	return {"path": file, "width": image.get_width(), "height": image.get_height()}

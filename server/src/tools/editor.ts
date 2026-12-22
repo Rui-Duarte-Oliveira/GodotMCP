@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { capturePath, finishCapture } from "../project/storage.ts";
 import { z } from "zod";
 import { editorEdit, savingScenes, sceneOrCurrent } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
@@ -7,6 +8,7 @@ import { conflictWarning } from "../lsp/validate.ts";
 import { groupRepeats } from "../game/repeats.ts";
 import { capped } from "../project/fs_helpers.ts";
 import { touchStaleUidOwners } from "../project/uids.ts";
+import { queue } from "./queue.ts";
 import { defineTool, type RawResult } from "./registry.ts";
 
 const scene = z.string().optional().describe("res:// scene; default the current one");
@@ -46,10 +48,11 @@ export default defineTool({
     start: {
       desc: "Start an editor for the project with the addon enabled (visible unless headless), or connect to the running one (already_running). New assets are imported headless first.",
       params: { headless: z.boolean().optional() },
+      long: true,
       run: async ({ headless }, ctx) => startEditor(ctx, { headless: headless ?? false }),
     },
     stop: {
-      desc: "Close the project's editor like its close button and wait until it is gone. Use save for scenes, resources and project scripts. Discard applies to scenes and resources only. Resolve script conflicts in the editor first. force kills an editor that does not answer or quit.",
+      desc: "Close the project's editor like its close button and wait until it is gone. Use save for scenes, resources and project scripts. Discard applies to scenes and resources only. Resolve script conflicts in the editor first. force kills an editor that does not answer or quit, or ends a headless import instead.",
       params: { save: z.boolean().optional(), discard: z.boolean().optional(), force: z.boolean().optional() },
       example: { save: true },
       run: async (a, ctx) => {
@@ -66,6 +69,7 @@ export default defineTool({
         headless: z.boolean().optional(),
       },
       example: { save: true },
+      long: true,
       run: async (a, ctx) => {
         const stopped = await stopEditor(ctx, a);
         const started = await startEditor(ctx, { headless: a.headless ?? stopped.headless ?? false });
@@ -77,6 +81,11 @@ export default defineTool({
           ...(stopped.note ? { note: stopped.note } : {}),
         };
       },
+    },
+    wait: {
+      desc: 'Wait up to 45 s for the last call that answered "running" and return its result, or say that it still runs. If Godot hangs, stop {force: true} ends the work.',
+      params: {},
+      run: () => queue.wait(),
     },
     connect: {
       desc: "Connect to the editor that has this project open.",
@@ -175,14 +184,17 @@ export default defineTool({
     },
     redo: { params: {}, desc: "Redo the next action; returns its name.", editor: "editor.redo" },
     rescan: {
-      desc: "Rescan the filesystem: reload scripts changed on disk, then wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed; conflicts: scripts changed both on disk and in the script editor. For scripts alone godot_validate is enough.",
+      desc: "Rescan the filesystem: reload scripts changed on disk, then wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed_scripts that could not reload; conflicts: scripts changed both on disk and in the script editor. For scripts alone godot_validate is enough.",
       params: {},
+      long: true,
       run: async (_a, ctx) => {
         await touchStaleUidOwners(ctx);
-        const result = await ctx.editor.call<Record<string, unknown>>("editor.rescan", {}, 310000);
+        const result = await ctx.editor.call<Record<string, unknown>>("editor.rescan", {}, Infinity);
         // Changed outside the server since the editor connected or the last rescan, and not loaded.
         const listed = new Set(
-          [result.reloaded, result.imported, result.conflicts].flatMap((list) => (Array.isArray(list) ? list : [])),
+          [result.reloaded, result.imported, result.conflicts, result.failed_scripts].flatMap((list) =>
+            Array.isArray(list) ? list : [],
+          ),
         );
         const changed = ctx.diskTimes
           .changed()
@@ -200,13 +212,15 @@ export default defineTool({
       desc: "PNG of the editor window (includes rulers and 2D axes) or its 2D/3D viewport (visible editor only), saved under .godot/mcp/out and fitted to max_size (default 1280, 0 = full).",
       params: { target: z.enum(["window", "2d", "3d"]).optional(), max_size: z.number().optional() },
       run: async (args, ctx) => {
+        const output = capturePath(ctx, "editor", ".png");
         const shot = await ctx.editor.call<{
           path: string;
           width: number;
           height: number;
           source: string;
           note?: string;
-        }>("editor.screenshot", args);
+        }>("editor.screenshot", { ...args, output: ctx.project.res(output) });
+        if (existsSync(output)) finishCapture(output);
         const raw: RawResult = {
           content: [
             { type: "image", data: readFileSync(shot.path).toString("base64"), mimeType: "image/png" },

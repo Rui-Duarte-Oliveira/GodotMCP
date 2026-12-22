@@ -71,7 +71,7 @@ export default defineTool({
       editor: "ui.focus_list",
     },
     audit: {
-      desc: "Lay the scene out at a window size (project stretch applied) and report off-screen Controls and partially overlapping siblings.",
+      desc: "Lay the scene out at a window size (project stretch applied) and report off-screen Controls, partially overlapping siblings and buttons completely `covered` by a Control that takes the mouse.",
       params: {
         size: z.string().optional().describe("WIDTHxHEIGHT, default the project viewport size"),
         node: z.string().optional(),

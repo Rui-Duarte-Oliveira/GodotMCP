@@ -23,15 +23,21 @@ export function alive(pid: number): boolean {
   }
 }
 
+/** The signal or Windows exception that ended a process; undefined if it was asked to stop or exited by itself. */
+export function crashStatus(code: number | null, signal: NodeJS.Signals | null): string | undefined {
+  if (signal && signal !== "SIGTERM" && signal !== "SIGINT") return signal;
+  // Windows reports a crash as its NTSTATUS code, such as 0xC0000005 (access violation). A program
+  // that exits with -1 ends with 0xFFFFFFFF there.
+  if (code !== null && code > 0xffff && code < 0xffff0000) return `exit code 0x${code.toString(16).toUpperCase()}`;
+  return undefined;
+}
+
 /** How an editor that went away ended, from its exit status when we started it. */
 export function describeExit(pid: number): { how: "crashed" | "quit" | "exited"; detail?: string } {
   const status = statuses.get(pid);
   if (!status) return { how: "exited" };
-  if (status.signal && status.signal !== "SIGTERM" && status.signal !== "SIGINT")
-    return { how: "crashed", detail: status.signal };
-  // Windows reports a crash as its NTSTATUS code, such as 0xC0000005 (access violation).
-  if (status.code !== null && status.code > 0xffff)
-    return { how: "crashed", detail: `exit code 0x${status.code.toString(16).toUpperCase()}` };
+  const crash = crashStatus(status.code, status.signal);
+  if (crash) return { how: "crashed", detail: crash };
   // Godot's crash handler re-raises the signal; a shell reports that as 128 + signal number.
   if (status.code !== null && status.code > 128) {
     const name = Object.entries(constants.signals).find(([, n]) => n === status.code! - 128)?.[0];
@@ -42,12 +48,12 @@ export function describeExit(pid: number): { how: "crashed" | "quit" | "exited";
 }
 
 /**
- * What the addon noted when Godot's crash handler ran in editor `pid` (plugin.gd writes the file
- * named by editor.json "log"): the signal, and the last output lines before it.
+ * What the addon noted when Godot's crash handler ran in process `pid` (note_crash in exec.gd): the
+ * signal, and the output lines from there on.
  */
 export function crashNote(
   file: string | undefined,
-  pid: number,
+  pid: number | undefined,
 ): { how: "crashed"; detail: string; output: string } | undefined {
   if (!file || !existsSync(file)) return undefined;
   const lines = readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
@@ -66,8 +72,11 @@ export function crashNote(
 
 /** The last lines of the editor's own log that look like errors or a crash backtrace. */
 export function logTail(file: string, max = 6): string {
-  if (!existsSync(file)) return "";
-  const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+  return existsSync(file) ? lastErrors(readFileSync(file, "utf8").trimEnd().split("\n"), max) : "";
+}
+
+/** The start of the crash backtrace in `lines`, or the last lines that look like errors. */
+export function lastErrors(lines: string[], max = 6): string {
   const crash = lines.findIndex((l) => /Program crashed|handle_crash|CrashHandlerException/.test(l));
   const picked =
     crash >= 0 ? lines.slice(crash, crash + max) : lines.filter((l) => /error|fatal|crash|signal/i.test(l)).slice(-max);

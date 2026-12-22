@@ -62,7 +62,7 @@ export async function copyFrom(
     const dest = realpathOfExisting(ctx.project.abs(to));
     if (to.slice(6).split("/").some(excludedDir) || relative(ctx.project.root, dest).split(sep).some(excludedDir))
       fail(`${to} leads into .godot or .git; choose another project folder.`);
-    const key = process.platform === "win32" ? dest.toLowerCase() : dest;
+    const key = process.platform === "linux" ? dest : dest.toLowerCase();
     const other = destinations.get(key);
     if (other && other.abs !== abs) fail(`${other.from} and ${from} both map to ${to}; copy them to separate folders.`);
     destinations.set(key, { from, abs, to });
@@ -130,7 +130,7 @@ export async function copyFrom(
   const copied = planned.filter((p) => !SIDECARS.some((ext) => p.from.endsWith(ext))).map((p) => p.to);
   let imports: Record<string, unknown> = {};
   if (ctx.editor.connected) {
-    const scan = await ctx.editor.call<{ imported?: unknown; failed_imports?: unknown }>("editor.rescan", {}, 310000);
+    const scan = await ctx.editor.call<{ imported?: unknown; failed_imports?: unknown }>("editor.rescan", {}, Infinity);
     // Importing can rewrite the copied sidecar for its new location and engine version.
     for (const { to } of planned) if (to.endsWith(".import")) ctx.files.remember(to);
     const failed = (Array.isArray(scan.failed_imports) ? scan.failed_imports : []).filter((f) => copied.includes(f));

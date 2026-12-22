@@ -37,6 +37,29 @@ func is_err(result: Variant) -> bool:
 	return typeof(result) == TYPE_DICTIONARY and result.has("_error")
 
 
+## Reloads the object's script if it changed on disk, so `prop` is looked up on the current one.
+## A node's engine properties do not come from its script, so a broken or unsaved script does not
+## block them. A resource is saved whole, so any edit to it needs a working script.
+func check_script(obj: Object, prop: String = "") -> Dictionary:
+	var script: Script = obj.get_script()
+	# A fresh headless resource creation has no editor script cache.
+	if script == null or server == null:
+		return {}
+	if obj is Node and not prop.is_empty() and _is_engine_property(obj, prop, script):
+		return {}
+	return server.methods["files.check_script"].call(script)
+
+
+## The editor does not flag which properties come from a script. Names with a slash, such as
+## "theme_override_colors/font_color", are the engine's unless a @tool script adds its own.
+func _is_engine_property(obj: Object, prop: String, script: Script) -> bool:
+	if prop.contains("/"):
+		return not script.is_tool()
+	return ClassDB.class_get_property_list(obj.get_class()).any(
+		func(info: Dictionary) -> bool: return info.name == prop
+	)
+
+
 ## Starts an undo action named "MCP: <what>". `context` picks the history (scene node or resource).
 ## Inside a batch every action merges into the batch's undo step in its history, whose undo ops run
 ## in reverse order (later edits are undone first). So an edit whose undo needs several ordered
@@ -58,7 +81,8 @@ func begin(what: String, context: Object = null) -> EditorUndoRedoManager:
 
 ## Commits the action started by begin() and counts it as one agent edit of `file`. `execute`
 ## false: the edit is already applied (its do operations run again on redo).
-func commit(file: String = "", execute: bool = true) -> void:
+## `saves`: the action writes `file` itself, so it leaves nothing unsaved.
+func commit(file: String = "", execute: bool = true, saves: bool = false) -> void:
 	var ur := _undo_redo()
 	if not _batch_name.is_empty():
 		_batch_count += 1
@@ -71,7 +95,7 @@ func commit(file: String = "", execute: bool = true) -> void:
 		if not _batch_versions.has(id):
 			_batch_versions[id] = ur.get_history_undo_redo(id).get_version()
 	if execute and file.get_extension() in ["tres", "res"] and not saves_backed_up.has(file):
-		server.methods["resource.track_edit"].call({"path": file})
+		server.methods["resource.track_edit"].call({"path": file, "saves": saves})
 	ur.commit_action(execute)
 	if session != null:
 		session.count_edit(file if not file.is_empty() else current_scene_path())

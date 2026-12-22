@@ -3286,8 +3286,8 @@ SOFTWARE.
 
 ## Godot documentation
 
-The program carries the official Godot 4.6 and 4.7 manuals (reStructuredText) for offline search
-and unpacks them on first use. They are licensed CC BY 3.0 by Juan Linietsky, Ariel Manzur and the
+The program carries the official Godot 4.6, 4.7 and 4.8 manuals (reStructuredText) for offline
+search and unpacks them on first use. They are licensed CC BY 3.0 by Juan Linietsky, Ariel Manzur and the
 Godot community; the attribution and license texts that come with them are `docs-data/ATTRIBUTION.md`
 and `docs-data/licenses/` in the unpacked files. The class reference is generated at run time from
 the user's own Godot binary (MIT).

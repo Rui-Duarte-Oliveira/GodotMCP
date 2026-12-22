@@ -1,6 +1,10 @@
 import { existsSync } from "node:fs";
-import { addonState, addonUpdateNote } from "../project/install.ts";
+import { capped } from "../project/fs_helpers.ts";
+import { addonNote, addonState } from "../project/install.ts";
 import { versionAtLeast } from "../config.ts";
+import { readCommands } from "../game/commands.ts";
+import { VERSION } from "../version.ts";
+import { queue } from "./queue.ts";
 import { defineTool } from "./registry.ts";
 
 export default defineTool({
@@ -11,7 +15,7 @@ export default defineTool({
     get: {
       desc: "Everything at a glance.",
       run: async (_args, ctx) => {
-        const out: Record<string, unknown> = {};
+        const out: Record<string, unknown> = { server: VERSION };
         try {
           const bin = ctx.godotBin();
           const version = ctx.godotVersion();
@@ -44,8 +48,9 @@ export default defineTool({
               }),
         };
         const info = ctx.editor.readInfo();
-        const updated = addonUpdateNote(info?.pid);
-        if (updated) out.addon = updated;
+        const note = addon.files ? addonNote(ctx.project.root, info) : undefined;
+        if (note) out.addon = note;
+        if (queue.running) out.running = queue.running;
         // The developer's open editor is found by itself: connect now so the answer is the real state.
         if (info && !ctx.editor.connected) await ctx.editor.connect().catch(() => undefined);
         if (info) {
@@ -78,6 +83,19 @@ export default defineTool({
           };
         }
         out.games = ctx.runs.running().map((r) => ({ run: r.id, kind: r.kind }));
+        // Agents call godot_ext only when they know that the project has commands.
+        if (ctx.config.allow_exec && ctx.tools.has("godot_ext")) {
+          try {
+            const commands = readCommands(ctx.project);
+            if (commands?.length)
+              out.godot_ext = capped(
+                commands.map((c) => c.name),
+                40,
+              );
+          } catch (error) {
+            out.godot_ext = { error: (error as Error).message };
+          }
+        }
         out.session = ctx.session.active
           ? { id: ctx.session.id, files: ctx.session.written.size, paused: ctx.paused }
           : null;
@@ -88,7 +106,8 @@ export default defineTool({
 });
 
 function support(version: string): string {
-  if (versionAtLeast(version, "4.7.0")) return "primary";
+  if (versionAtLeast(version, "4.9.0")) return "untested";
+  if (versionAtLeast(version, "4.8.0")) return "primary";
   if (versionAtLeast(version, "4.6.0")) return "full";
   if (versionAtLeast(version, "4.4.0")) return "core workflows; newer features need 4.6+";
   return "unsupported (needs Godot 4.4+)";

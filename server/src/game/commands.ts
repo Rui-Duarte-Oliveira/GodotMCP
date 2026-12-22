@@ -1,9 +1,24 @@
+import { existsSync, readFileSync } from "node:fs";
+import type { Project } from "../project/paths.ts";
+
+export const COMMANDS = "res://mcp/commands.gd";
+
 /** A public function of res://mcp/commands.gd. */
 export interface Command {
   name: string;
   args?: string;
   returns?: string;
   doc?: string;
+}
+
+const FUNCTION = /^(?:static\s+)?func\s+([A-Za-z_]\w*)\s*\(/;
+/** The line that ends a function's header: "…) -> Type:". */
+const HEADER_END = /\)\s*(->\s*[^:]+)?:/;
+
+/** The project's commands, or undefined without a commands script. */
+export function readCommands(project: Project): Command[] | undefined {
+  const file = project.abs(COMMANDS);
+  return existsSync(file) ? parseCommands(readFileSync(file, "utf8")) : undefined;
 }
 
 /**
@@ -21,11 +36,13 @@ export function parseCommands(source: string): Command[] {
       continue;
     }
     if (/^@/.test(line) && !/^@\w+\s+func\b/.test(line)) continue;
-    let head = line.replace(/^@\w+\s+/, "");
-    const start = /^(?:static\s+)?func\s+([A-Za-z_]\w*)\s*\(/.exec(head);
+    const head = [line.replace(/^@\w+\s+/, "")];
+    const start = FUNCTION.exec(head[0]!);
     if (start) {
-      while (!/\)\s*(->\s*[^:]+)?:/.test(head) && i + 1 < lines.length) head += " " + lines[++i]!.trim();
-      const m = /\((.*)\)\s*(?:->\s*([^:]+?))?\s*:/.exec(head);
+      // An unclosed parameter list must not swallow the functions after it.
+      while (!HEADER_END.test(head.at(-1)!) && i + 1 < lines.length && !FUNCTION.test(lines[i + 1]!))
+        head.push(lines[++i]!.trim());
+      const m = HEADER_END.test(head.at(-1)!) ? /\((.*)\)\s*(?:->\s*([^:]+?))?\s*:/.exec(head.join(" ")) : null;
       const name = start[1]!;
       if (!name.startsWith("_")) {
         const cmd: Command = { name };

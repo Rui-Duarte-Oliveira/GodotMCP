@@ -10,6 +10,7 @@ const MAX_TEXT := 20000
 const MAX_ITEMS := 500
 ## Literals that error messages suggest for a type.
 const EXAMPLES := {
+	TYPE_INT: "1",
 	TYPE_VECTOR2: "Vector2(1, 2)",
 	TYPE_VECTOR2I: "Vector2i(1, 2)",
 	TYPE_VECTOR3: "Vector3(1, 2, 3)",
@@ -143,14 +144,20 @@ static func from_json(
 		value = items
 	elif typeof(raw) == TYPE_DICTIONARY:
 		var dict := {}
+		var key_type: int = current.get_typed_key_builtin() if current is Dictionary else TYPE_NIL
 		var value_type: int = current.get_typed_value_builtin() if current is Dictionary else TYPE_NIL
 		var text_type := value_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
-		for key in raw:
+		for key: String in raw:
+			var parsed_key := _parse_key(key, key_type)
+			if parsed_key.has("_error"):
+				return parsed_key
+			if dict.has(parsed_key.value):
+				return {"_error": "Key %s repeats another key; keep one." % JSON.stringify(key)}
 			var hint: int = value_type if text_type and raw[key] is String else TYPE_NIL
 			var parsed := from_json(raw[key], hint)
 			if parsed.has("_error"):
 				return parsed
-			dict[key] = parsed.value
+			dict[parsed_key.value] = parsed.value
 		value = dict
 	elif typeof(raw) == TYPE_STRING:
 		var text: String = raw
@@ -174,6 +181,25 @@ static func from_json(
 			else:
 				value = parsed.value
 	return convert_to(value, hint_type, current)
+
+
+## Parses a key of a JSON object, which is always a string, as a key of type `type`. An untyped
+## dictionary may hold any text as data, so there only preload("…") and load("…") mean a resource.
+static func _parse_key(key: String, type: int) -> Dictionary:
+	if type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
+		return {"value": key}
+	var loaded := _preloaded(key)
+	if not loaded.is_empty():
+		return loaded
+	if type == TYPE_NIL:
+		return {"value": key}
+	var parsed := from_json(key, type)
+	if parsed.has("_error"):
+		parsed._error = (
+			"Cannot read key %s as %s; write the dictionary as one string like {%s: …}."
+			% [JSON.stringify(key), type_string(type), _example(type)]
+		)
+	return parsed
 
 
 ## Text for a String, StringName or NodePath target: a value that is itself one literal of those
@@ -206,10 +232,9 @@ static func unwrap_text(text: String) -> String:
 ## preload("res://…")/load("res://…") and bare res:// or uid:// paths.
 static func parse_literal(text: String, typed_dictionary: bool = false) -> Dictionary:
 	var stripped := text.strip_edges()
-	var load_re := RegEx.create_from_string('^(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)$')
-	var m := load_re.search(stripped)
-	if m != null:
-		return _load_resource(m.get_string(1))
+	var loaded := _preloaded(stripped)
+	if not loaded.is_empty():
+		return loaded
 	if stripped.begins_with("res://") or stripped.begins_with("uid://"):
 		return _load_resource(stripped)
 	if stripped == "null":
@@ -334,7 +359,8 @@ static func typed_array(items: Array, like: Array) -> Dictionary:
 		if not _fits(item, builtin, cls, script):
 			return {
 				"_error":
-				"Element %d (%s) does not fit %s." % [i, to_text(item), _array_type_text(like)],
+				"Element %d (%s) does not fit Array[%s]."
+				% [i, to_text(item), _type_text(builtin, cls, script)],
 			}
 	return {"value": Array(items, builtin, cls, script)}
 
@@ -366,11 +392,11 @@ static func _typed_dictionary(items: Dictionary, like: Dictionary) -> Dictionary
 	var vs: Variant = like.get_typed_value_script()
 	for key in items:
 		if not _fits(key, kt, kc, ks):
-			return {"_error": "Key %s does not fit %s." % [to_text(key), type_string(kt)]}
+			return {"_error": "Key %s does not fit %s." % [to_text(key), _type_text(kt, kc, ks)]}
 		if not _fits(items[key], vt, vc, vs):
 			return {
 				"_error": "Value %s for key %s does not fit %s."
-				% [to_text(items[key]).trim_suffix(".0"), to_text(key), type_string(vt)],
+				% [to_text(items[key]).trim_suffix(".0"), to_text(key), _type_text(vt, vc, vs)],
 			}
 	var typed := Dictionary(items, kt, kc, ks, vt, vc, vs)
 	if typed.size() != items.size():
@@ -454,6 +480,13 @@ static func _spell_out_prefixes(source: String) -> String:
 	return out
 
 
+## The resource of text that is one preload("…") or load("…"), or {} for any other text.
+static func _preloaded(text: String) -> Dictionary:
+	var load_re := RegEx.create_from_string('^(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)$')
+	var m := load_re.search(text)
+	return {} if m == null else _load_resource(m.get_string(1))
+
+
 static func _load_resource(path: String) -> Dictionary:
 	if not ResourceLoader.exists(path):
 		return {"_error": "Resource %s does not exist." % path}
@@ -472,13 +505,11 @@ static func _extends_script(obj: Object, script: Script) -> bool:
 	return false
 
 
-static func _array_type_text(like: Array) -> String:
-	var script: Variant = like.get_typed_script()
-	if script is Script and not str((script as Script).get_global_name()).is_empty():
-		return "Array[%s]" % (script as Script).get_global_name()
-	if like.get_typed_builtin() == TYPE_OBJECT:
-		return "Array[%s]" % like.get_typed_class_name()
-	return "Array[%s]" % type_string(like.get_typed_builtin())
+static func _type_text(builtin: int, cls: StringName, script: Variant) -> String:
+	if builtin != TYPE_OBJECT:
+		return type_string(builtin)
+	var name := (script as Script).get_global_name() if script is Script else &""
+	return cls if name.is_empty() else name
 
 
 static func _is_empty_default(v: Variant) -> bool:

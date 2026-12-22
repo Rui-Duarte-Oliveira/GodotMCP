@@ -49,6 +49,13 @@ export interface DebugState {
   editorPid?: number;
 }
 
+interface Variable {
+  name: string;
+  value: string;
+  type?: string;
+  variablesReference: number;
+}
+
 interface Frame {
   id: number;
   name: string;
@@ -167,12 +174,10 @@ async function filterStop(s: DebugState, client: DapClient, body: Record<string,
         return;
       }
       if (bp?.condition && top) {
-        const r = await client.request<{ result: string; type?: string; variablesReference: number }>("evaluate", {
-          expression: bp.condition,
-          frameId: top.id,
-          context: "repl",
-        });
-        if (["false", "0", "<null>", "", "0.0"].includes(String(r.result))) {
+        const value = await evaluated(client, bp.condition, top.id);
+        // Continuing here would hide a mistyped condition: the breakpoint would just never stop.
+        if (!value) body = { ...body, text: `The breakpoint's condition failed: ${evalFailure(bp.condition)}` };
+        else if (["false", "0", "<null>", "", "0.0"].includes(value.value)) {
           await client.request("continue", { threadId: THREAD });
           return;
         }
@@ -254,15 +259,10 @@ export function compactValue(value: string, type?: string): unknown {
 }
 
 /** Godot can answer `variables` with an error until the stop's variable data has arrived. */
-async function variables(
-  client: DapClient,
-  ref: number,
-): Promise<Array<{ name: string; value: string; type?: string; variablesReference: number }>> {
+async function variables(client: DapClient, ref: number): Promise<Variable[]> {
   for (let attempt = 0; ; attempt++) {
     try {
-      const r = await client.request<{
-        variables?: Array<{ name: string; value: string; type?: string; variablesReference: number }>;
-      }>("variables", { variablesReference: ref });
+      const r = await client.request<{ variables?: Variable[] }>("variables", { variablesReference: ref });
       return r.variables ?? [];
     } catch (error) {
       if (attempt >= 40) throw error;
@@ -270,6 +270,25 @@ async function variables(
     }
   }
 }
+
+/**
+ * The value of an expression in a frame, or undefined when it failed. Godot answers a failed
+ * expression with null and no error, so it is sent inside an array: only one that worked comes
+ * back as an array, a null value included.
+ */
+async function evaluated(client: DapClient, expression: string, frameId: number): Promise<Variable | undefined> {
+  const r = await client.request<{ result: string; variablesReference: number }>("evaluate", {
+    expression: `[${expression}]`,
+    frameId,
+    context: "repl",
+  });
+  if (!(r.variablesReference > 0)) return undefined;
+  const items = (await variables(client, r.variablesReference)).filter((v) => v.name !== "size");
+  return items.length === 1 ? items[0] : undefined;
+}
+
+const evalFailure = (expression: string) =>
+  `Godot could not evaluate "${expression}"; use one expression (no statements) with names this function or its script knows.`;
 
 async function scopeRef(client: DapClient, frame: number, scope: string): Promise<number> {
   const r = await client.request<{ scopes?: Array<{ name: string; variablesReference: number }> }>("scopes", {
@@ -586,14 +605,10 @@ export async function evaluate(ctx: Ctx, expression: string, frame = 0): Promise
       `Frame ${frame} (${f.name}) is a static func, where Godot cannot evaluate; use a caller frame (frame: ${frame + 1}).`,
     );
   }
-  const r = await client.request<{ result: string; type?: string; variablesReference: number }>("evaluate", {
-    expression,
-    frameId: f.id,
-    context: "repl",
-  });
+  const v = (await evaluated(client, expression, f.id)) ?? fail(evalFailure(expression));
   return {
-    value: compactValue(String(r.result)),
-    ...(r.variablesReference > 0 ? { ref: r.variablesReference } : {}),
+    value: compactValue(v.value, v.type),
+    ...(v.variablesReference > 0 ? { ref: v.variablesReference } : {}),
   };
 }
 

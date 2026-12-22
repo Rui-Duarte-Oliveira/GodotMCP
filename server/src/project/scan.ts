@@ -8,6 +8,7 @@ export const TYPES: Record<string, string[]> = {
   script: ["gd", "cs"],
   resource: ["tres", "res"],
   image: ["png", "jpg", "jpeg", "webp", "svg", "bmp", "tga", "exr", "hdr", "ktx"],
+  video: ["ogv"],
   audio: ["wav", "ogg", "mp3"],
   font: ["ttf", "otf", "woff", "woff2", "fnt", "font"],
   shader: ["gdshader", "gdshaderinc"],

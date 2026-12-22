@@ -5,6 +5,7 @@ extends RefCounted
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const Value := preload("res://addons/godot_mcp/core/value.gd")
+const Controls := preload("res://addons/godot_mcp/runtime/handlers/input/controls.gd")
 
 const PRESETS := [
 	"top_left",
@@ -297,6 +298,7 @@ func audit(p: Dictionary) -> Variant:
 	var screen := Rect2(Vector2.ZERO, layout)
 	var offscreen: Array = []
 	var overlaps: Array = []
+	var visited: Array[Control] = []
 	var stack: Array[Node] = []
 	if start != null:
 		stack.append(start)
@@ -316,6 +318,7 @@ func audit(p: Dictionary) -> Variant:
 		if not n is Container:
 			_overlaps(copy, siblings, screen, overlaps)
 		if n is Control and _area((n as Control).get_global_rect()) > 0.0:
+			visited.append(n)
 			var rect := (n as Control).get_global_rect()
 			if not screen.encloses(rect):
 				offscreen.append(
@@ -325,14 +328,18 @@ func audit(p: Dictionary) -> Variant:
 						"outside": _outside(rect, screen),
 					}
 				)
+	var covered := _covered(copy, visited)
 	viewport.queue_free()
 	var result := {
 		"layout": "%dx%d" % [roundi(layout.x), roundi(layout.y)],
 		"offscreen": offscreen.slice(0, MAX_REPORT),
 		"overlaps": overlaps.slice(0, MAX_REPORT),
+		"covered": covered.slice(0, MAX_REPORT),
 	}
-	if offscreen.size() > MAX_REPORT or overlaps.size() > MAX_REPORT:
-		result.total = {"offscreen": offscreen.size(), "overlaps": overlaps.size()}
+	if maxi(offscreen.size(), maxi(overlaps.size(), covered.size())) > MAX_REPORT:
+		result.total = {
+			"offscreen": offscreen.size(), "overlaps": overlaps.size(), "covered": covered.size(),
+		}
 	return result
 
 
@@ -507,6 +514,37 @@ func _overlaps(copy: Node, siblings: Array[Control], screen: Rect2, out: Array) 
 						"overlap": _rect(hit),
 					}
 				)
+
+
+## Buttons whose visible part lies under a Control that takes the mouse instead. `visited` holds the
+## last drawn first. MOUSE_FILTER_PASS hands a click to the Control's parents, not to what it covers.
+func _covered(copy: Node, visited: Array[Control]) -> Array:
+	var out: Array = []
+	for i in visited.size():
+		var button := visited[i] as BaseButton
+		if button == null:
+			continue
+		var rect := Controls.visible_rect(button)
+		if not rect.has_area():
+			continue
+		for j in visited.size():
+			var cover := visited[j]
+			var above := _layer(cover) - _layer(button)
+			if (
+				(above > 0 or (above == 0 and j < i))
+				and cover.mouse_filter != Control.MOUSE_FILTER_IGNORE
+				and cover.get_viewport() == button.get_viewport()
+				and not cover.is_ancestor_of(button)
+				and Controls.visible_rect(cover).encloses(rect)
+			):
+				out.append({"node": ctx.rel(copy, button), "by": ctx.rel(copy, cover)})
+				break
+	return out
+
+
+func _layer(c: Control) -> int:
+	var canvas := c.get_canvas_layer_node()
+	return canvas.layer if canvas != null else 0
 
 
 func _outside(rect: Rect2, screen: Rect2) -> String:

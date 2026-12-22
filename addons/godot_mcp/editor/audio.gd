@@ -14,6 +14,7 @@ var ctx: McpContext
 func methods() -> Dictionary:
 	return {
 		"audio.buses": buses,
+		"audio.files_changed": files_changed,
 		"audio.bus_add": bus_add,
 		"audio.bus_remove": bus_remove,
 		"audio.bus_set": bus_set,
@@ -26,6 +27,19 @@ func methods() -> Dictionary:
 ## Saves the live layout; called from do/undo so both directions reach the file.
 func save_layout() -> void:
 	ResourceSaver.save(AudioServer.generate_bus_layout(), _layout_path())
+
+
+## Godot reads the layout only at startup. Without this, the next bus edit would write the old
+## buses back over a file the server restored.
+func files_changed(p: Dictionary) -> void:
+	var path := _layout_path()
+	if not path in p.paths:
+		return
+	var layout := AudioBusLayout.new()
+	if FileAccess.file_exists(path):
+		layout = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as AudioBusLayout
+	if layout != null:
+		AudioServer.set_bus_layout(layout)
 
 
 func buses(_p: Dictionary) -> Variant:
@@ -166,10 +180,13 @@ func effect_set(p: Dictionary) -> Variant:
 	)
 
 
+## Godot can store this setting as a uid://, which ResourceSaver does not accept.
 func _layout_path() -> String:
-	return str(
-		ProjectSettings.get_setting(
-			"audio/buses/default_bus_layout", "res://default_bus_layout.tres"
+	return ctx.normalize_path(
+		str(
+			ProjectSettings.get_setting(
+				"audio/buses/default_bus_layout", "res://default_bus_layout.tres"
+			)
 		)
 	)
 
@@ -217,7 +234,7 @@ func _record(what: String, do_calls: Array, undo_calls: Array) -> Dictionary:
 	ur.add_do_method(Props.runner(), "run", do_calls + save)
 	ur.force_fixed_history()
 	ur.add_undo_method(Props.runner(), "run", undo_calls + save)
-	ctx.commit(_layout_path())
+	ctx.commit(_layout_path(), true, true)
 	return {"changed": [what], "saved": [_layout_path()]}
 
 

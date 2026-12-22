@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
+import { renameConnections } from "../project/connections.ts";
 import { codeMask } from "../project/gdscript.ts";
-import { escapeRe } from "../project/refs.ts";
+import { escapeRe, ProjectIndex } from "../project/refs.ts";
 import { languageServer, syncFiles, syncProject } from "./connect.ts";
 import { projectFiles } from "./walk.ts";
 
@@ -196,6 +197,9 @@ function inCode(lines: string[], range: Range): boolean {
   return /[^\s'"]/.test(lines[line]?.[character] ?? "");
 }
 
+/** What precedes the name in the declaration of a script's own method (an inner class's is indented). */
+const METHOD = /^(?:@\w+(?:\([^)]*\))?\s+)*(?:static\s+)?func\s+$/;
+
 export async function rename(ctx: Ctx, spot: Spot, newName: string, apply: boolean): Promise<unknown> {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(newName)) fail(`"${newName}" is not a valid GDScript identifier.`);
   const { client, params } = await position(ctx, spot);
@@ -207,7 +211,9 @@ export async function rename(ctx: Ctx, spot: Spot, newName: string, apply: boole
   for (const dc of result?.documentChanges ?? []) changes[dc.textDocument.uri] = dc.edits;
   const uris = Object.keys(changes);
   const edits: Record<string, Array<{ line: number; column: number }>> = {};
-  const files: Array<{ path: string; content: string }> = [];
+  const files: Array<{ path: string; content: string; base?: string }> = [];
+  const declaring = new Set<string>();
+  let old = "";
   for (const uri of uris) {
     const abs = fileURLToPath(uri);
     const res = ctx.project.res(abs);
@@ -217,17 +223,32 @@ export async function rename(ctx: Ctx, spot: Spot, newName: string, apply: boole
     if (!list.length) continue;
     edits[res] = list.map((e) => ({ line: e.range.start.line + 1, column: e.range.start.character + 1 }));
     if (apply) files.push({ path: res, content: applyEdits(text, list) });
+    const declaration = list.find((e) => METHOD.test(lines[e.range.start.line]!.slice(0, e.range.start.character)));
+    if (declaration) {
+      declaring.add(res);
+      const { start, end } = declaration.range;
+      old = lines[start.line]!.slice(start.character, end.character);
+    }
   }
   if (!Object.keys(edits).length)
     fail(`Nothing to rename at ${spot.path}:${spot.line}; point at a name declared in GDScript.`);
-  if (!apply) return { name: newName, edits, applied: false };
+  const scripts = Object.keys(edits);
+  const scenes = declaring.size
+    ? renameConnections(new ProjectIndex(ctx.project), declaring, old, newName)
+    : { edits: [], warnings: [] };
+  for (const { path, base, content, spots } of scenes.edits) {
+    edits[path] = spots;
+    files.push({ path, base, content });
+  }
+  const warnings = scenes.warnings.length ? { warnings: scenes.warnings.slice(0, 20) } : {};
+  if (!apply) return { name: newName, edits, applied: false, ...warnings };
   await ctx.files.writeMany(files);
   await syncFiles(
     ctx,
     client,
-    files.map((f) => ctx.project.abs(f.path)),
+    scripts.map((path) => ctx.project.abs(path)),
   );
-  return { name: newName, changed: files.map((f) => f.path), count: Object.values(edits).flat().length };
+  return { name: newName, changed: files.map((f) => f.path), count: Object.values(edits).flat().length, ...warnings };
 }
 
 /** Applies LSP text edits (0-based line/character ranges) to a text. Exported for unit tests. */

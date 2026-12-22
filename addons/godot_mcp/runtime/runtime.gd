@@ -9,6 +9,7 @@ const Value := preload("res://addons/godot_mcp/core/value.gd")
 const HANDLER_DIR := "res://addons/godot_mcp/runtime/handlers"
 const DROP_MOUSE := "gui/common/drop_mouse_on_gui_input_disabled"
 const HELLO_WAIT_MS := 8000
+const CRASH_FILE := "res://.godot/mcp/game-crash.log"
 
 var methods := {}
 ## {kind, msec} of the newest real (not agent) input event that reached the game window.
@@ -35,7 +36,8 @@ var _ws_hello_sent := false
 ## Time (msec) after which the hello goes out even without a ready current scene (see _scene_ready).
 var _hello_by := 0
 var _queue: Array[Dictionary] = []
-var _running := false
+## The request being handled, or empty.
+var _in_flight := {}
 ## Instance ids of input events the agent sent, to tell them from the developer's real input.
 var _ours := {}
 ## Presses already down when the agent switches blocking on.
@@ -58,12 +60,19 @@ func _ready() -> void:
 			win.unfocusable = true
 			win.position = Vector2i(-9999, -9999)
 			win.mouse_passthrough = true
+			# With VSync, desktops that skip windows nobody sees hold the game under one frame per second.
+			if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED:
+				DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+				if Engine.max_fps == 0:
+					Engine.max_fps = 60
 		_ws = WebSocketPeer.new()
 		_ws.inbound_buffer_size = 64 * 1024 * 1024
 		_ws.outbound_buffer_size = 64 * 1024 * 1024
 		_ws.connect_to_url(url)
 	elif EngineDebugger.is_active():
 		EngineDebugger.register_message_capture("mcp", _on_debugger_message)
+		# A later game can get the pid that an old note names.
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(CRASH_FILE))
 		await _scene_ready()
 		_send({"event": "hello", "data": {"pid": OS.get_process_id()}})
 	else:
@@ -91,8 +100,15 @@ func _process(_delta: float) -> void:
 				_receive(_ws.get_packet().get_string_from_utf8())
 		elif state == WebSocketPeer.STATE_CLOSED:
 			_ws = null
-	if not _running and not _queue.is_empty():
+	if _in_flight.is_empty() and not _queue.is_empty():
 		_run_next()
+
+
+## The server reads the output of the games it starts itself, but not of the editor's.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_CRASH and _ws == null and EngineDebugger.is_active():
+		var snippet: GDScript = load(HANDLER_DIR.path_join("exec.gd"))
+		snippet.call("note_crash", CRASH_FILE)
 
 
 func _exit_tree() -> void:
@@ -289,17 +305,44 @@ func _on_debugger_message(message: String, data: Array) -> bool:
 
 func _receive(text: String) -> void:
 	var msg: Variant = Value.parse_message(text)
-	if typeof(msg) != TYPE_DICTIONARY or not msg.has("id"):
+	if typeof(msg) != TYPE_DICTIONARY:
 		return
 	var params: Dictionary = (
 		msg.get("params", {}) if typeof(msg.get("params")) == TYPE_DICTIONARY else {}
 	)
+	if msg.get("method") == "request.cancel":
+		_cancel(params.get("id"))
+		return
+	if not msg.has("id"):
+		return
 	_queue.append({"id": msg.id, "method": str(msg.get("method", "")), "params": params})
 
 
+## The caller gave up waiting for request `id`. Answering at once tells it that the game still runs,
+## and later requests no longer wait behind a handler that may never return.
+func _cancel(id: Variant) -> void:
+	var error := ""
+	if _in_flight.get("id") == id:
+		error = (
+			(
+				"%s did not finish in time and may still be running, because GDScript cannot be "
+				+ "stopped; check what it waits for before retrying."
+			)
+			% _in_flight.method
+		)
+		_in_flight = {}
+	for request in _queue:
+		if request.id == id:
+			error = "%s did not start in time behind an earlier call; retry it." % request.method
+			_queue.erase(request)
+			break
+	if not error.is_empty():
+		_send({"id": id, "error": error})
+
+
 func _run_next() -> void:
-	_running = true
 	var request: Dictionary = _queue.pop_front()
+	_in_flight = request
 	var reply := {"id": request.id}
 	if not methods.has(request.method):
 		reply.error = (
@@ -317,8 +360,10 @@ func _run_next() -> void:
 			reply.error = str(result._error)
 		else:
 			reply.result = result
-	_send(reply)
-	_running = false
+	# A cancelled request has had its answer, and another may be running by now.
+	if is_same(_in_flight, request):
+		_in_flight = {}
+		_send(reply)
 
 
 func _send(msg: Dictionary) -> void:

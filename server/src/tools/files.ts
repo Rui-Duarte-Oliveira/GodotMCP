@@ -4,7 +4,10 @@ import { copyFrom } from "../project/copy_from.ts";
 import * as f from "../project/fileops.ts";
 import { defineTool } from "./registry.ts";
 
-const type = z.string().optional().describe("scene|script|resource|image|audio|font|shader|model|text or an extension");
+const type = z
+  .string()
+  .optional()
+  .describe("scene|script|resource|image|audio|video|font|shader|model|text or an extension");
 
 export default defineTool({
   name: "godot_files",
@@ -81,6 +84,7 @@ export default defineTool({
       },
       example: { from: "D:/games/old", paths: ["res://art/hero.png"], to: "res://art" },
       edits: true,
+      long: true,
       run: async (a, ctx) => copyFrom(ctx, a),
     },
     usages: {

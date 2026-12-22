@@ -54,7 +54,8 @@ func screenshot(p: Dictionary) -> Variant:
 			Image.INTERPOLATE_LANCZOS
 		)
 	DirAccess.make_dir_recursive_absolute(OUT_DIR)
-	var file := "%s/editor-%s-%d.png" % [OUT_DIR, target, Time.get_ticks_msec()]
+	var unnamed := "%s/editor-%s-%d.png" % [OUT_DIR, target, Time.get_ticks_msec()]
+	var file := str(p.get("output", unnamed))
 	var error := image.save_png(file)
 	if error != OK:
 		return ctx.err("Could not write %s (%s)." % [file, error_string(error)])

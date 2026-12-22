@@ -30,6 +30,8 @@ import {
   unlocked,
 } from "./fs_helpers.ts";
 import type { Project } from "./paths.ts";
+import { BACKUP_DAYS, DAY, OLD_BACKUP_DAYS, sessionTime, VERSION_FILE } from "./storage.ts";
+import { VERSION } from "../version.ts";
 
 export interface BackupEntry {
   /** res:// or user:// path. */
@@ -59,6 +61,8 @@ export interface FileWrite {
    */
   base?: string;
 }
+
+const EXPIRY = `Cleanup removes backups after ${BACKUP_DAYS} days, or ${OLD_BACKUP_DAYS} when another version made them.`;
 
 /**
  * The only way the server writes project files. Remembers what the agent read so external changes
@@ -202,9 +206,10 @@ export class SafeFiles {
 
   /**
    * Writes several files after checking all of them, so a refused write changes nothing. A failure
-   * part way (a lock, a folder that cannot be made) puts back the files already written.
+   * part way (a lock, a folder that cannot be made) puts back the files already written. Without
+   * `refresh` the editor is not told: the caller does that.
    */
-  async writeMany(files: FileWrite[]): Promise<void> {
+  async writeMany(files: FileWrite[], refresh = true): Promise<void> {
     this.session.touch();
     const prepared = files.map((f) => ({ ...f, abs: this.project.abs(f.path) }));
     for (const f of prepared) {
@@ -232,7 +237,8 @@ export class SafeFiles {
       await this.rollBack(done, manifestPath, manifest, error as Error);
     }
     this.noteLeft(prepared);
-    await this.afterWrite(prepared.map((f) => this.label(f.abs, f.path)));
+    if (refresh) await this.afterWrite(prepared.map((f) => this.label(f.abs, f.path)));
+    else this.seen(prepared.map((f) => f.abs));
   }
 
   /**
@@ -404,6 +410,8 @@ export class SafeFiles {
         this.session.written.add(this.label(t.abs, t.path));
         done.push(this.label(t.abs, t.path));
       }
+      // A deleted folder is one written path, but the session sees each of its files missing.
+      this.seen(files.filter((f) => !f.path.startsWith("user://")).map((f) => f.abs));
     } finally {
       this.noteLeft(files);
       if (done.length) await this.afterWrite(done);
@@ -437,7 +445,7 @@ export class SafeFiles {
     if (!picked.size && !folders.length) {
       if (kept.size) fail(`${listed([...kept])} ${kept.size === 1 ? "exists" : "exist"} already; nothing to restore.`);
       fail(
-        `No session deleted ${listed(paths)}; only files the server deleted can be restored (git restore for others).`,
+        `No session backup holds a deleted ${listed(paths)}; restore it with git if the server did not delete it. ${EXPIRY}`,
       );
     }
     // Sidecars first, so the editor's scan never meets a restored file without its .uid.
@@ -679,6 +687,8 @@ export class SafeFiles {
       return manifest.slice(start).map((entry) => entry.path);
     });
     mkdirSync(dir, { recursive: true });
+    // Beside the manifest, whose format earlier versions read too. Cleanup keeps ours for longer.
+    if (!existsSync(manifestPath)) writeFileSync(join(dir, VERSION_FILE), VERSION);
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 1));
     return added;
   }
@@ -731,8 +741,14 @@ export class SafeFiles {
     if (!session) fail("No session has backed up files in this project; nothing to revert.");
     const dir = this.backupDir(session);
     const manifestPath = join(dir, "manifest.json");
-    if (!existsSync(manifestPath)) fail(`Session ${session} has no file backups; nothing to revert.`);
+    if (!existsSync(manifestPath)) {
+      const old = (sessionTime(session) ?? Infinity) < Date.now() - OLD_BACKUP_DAYS * DAY;
+      fail(`Session ${session} has no file backups; ${old ? `use git instead. ${EXPIRY}` : "nothing to revert."}`);
+    }
     const manifest = readManifest(manifestPath);
+    // Another server may clean up at any moment; it leaves backups used since it looked, and new ones.
+    const now = new Date();
+    utimesSync(manifestPath, now, now);
     await this.settle();
     const known = new Set(manifest.map((e) => e.path));
     const scripts = manifest.some((e) => e.path.endsWith(".gd")) ? await this.unsavedScripts() : [];
@@ -762,6 +778,14 @@ export class SafeFiles {
     // Godot makes the .uid/.import of a new file itself: one first backed up after its file was created is new too.
     const createdAt = new Map(manifest.flatMap((e, i) => (e.existed ? [] : [[e.path, i] as const])));
     const isNew = (e: BackupEntry, i: number) => !e.existed || (createdAt.get(e.path.replace(SIDECAR, "")) ?? i) < i;
+    // Checked before anything changes: the loop removes each file before it copies the original back.
+    const lost = manifest.filter(
+      (e, i) => !e.dir && !isNew(e, i) && !existsSync(join(dir, "files", backupName(e.path))),
+    );
+    if (lost.length)
+      fail(
+        `The backup of session ${session} no longer holds ${listed(lost.map((e) => e.path))}; restore from git instead. Nothing was reverted.`,
+      );
     const restored: string[] = [];
     const removed: string[] = [];
     for (const [i, entry] of manifest.entries()) {

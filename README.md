@@ -16,15 +16,16 @@ Before a session first changes or deletes a file, the server backs it up, and
 wrote it, the revert stops before restoring anything; `force: true` discards your later edits
 too. Save or undo unsaved scene and script edits first, even with `force`.
 
-Godot 4.7.x and 4.6.x are fully supported; 4.4.x and 4.5.x cover the core workflows. Standard
-(non-.NET) builds and GDScript projects, on Linux and Windows 10/11 (x64).
+Godot 4.8, 4.7 and 4.6 are fully supported. Godot 4.4 and 4.5 cover the core workflows. Standard
+(non-.NET) builds and GDScript projects, on Linux and Windows 10/11 (x64). macOS on Apple silicon
+is experimental.
 
 **Free for individuals, non-profits and schools**, including solo developers selling their own
 games. Companies and anyone working for one need a [separate agreement](#license).
 
 ## Install
 
-The [Linux and Windows archives](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases)
+The [Linux, Windows and macOS archives](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases)
 include the runtime, Godot addon and offline manual. You can also
 [build from source](#build-from-source).
 
@@ -62,8 +63,8 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 | `godot_uid` | resolve, check, repair |
 | `godot_deps` | graph, cycles, unused, missing, impact |
 | `godot_refactor` | node, signal, class, property, member, resource |
-| `godot_editor` | start, stop, restart, connect, state, dialog, open, close, save, save_all, select, inspect, screen, script, camera, undo, redo, rescan, screenshot, output, errors |
-| `godot_session` | status, end, revert |
+| `godot_editor` | start, stop, restart, connect, state, dialog, open, close, save, save_all, select, inspect, screen, script, camera, undo, redo, rescan, wait, screenshot, output, errors |
+| `godot_session` | status, paths, end, usage, cleanup, revert |
 | `godot_exec` | run |
 | `godot_scene` | read, create, save, save_as, instantiate, inherit, diff, find |
 | `godot_node` | add, delete, duplicate, rename, reparent, move, get, set, set_many, reset, props, group, meta, script, owner, editable, unique |
@@ -81,7 +82,7 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 | `godot_shader` | create, edit, validate, uniforms, set_uniform, vs_list, vs_add, vs_connect, vs_disconnect, vs_remove, vs_set |
 | `godot_particles` | get, set, add, convert, restart, preview |
 | `godot_audio` | buses, bus_add, bus_remove, bus_set, effect_add, effect_remove, effect_set, players, missing, unused |
-| `godot_l10n` | find, set, remove, missing, unused, add_locale, audit |
+| `godot_l10n` | find, set, set_many, remove, missing, unused, add_locale, audit |
 | `godot_3d` | get, set, create, gridmap, meshlib, bake |
 | `godot_physics` | get, set, body, shape, layers, set_layers, path |
 | `godot_import` | get, set, reimport, defaults, loop, list, image |
@@ -93,7 +94,7 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 | `godot_capture` | screenshot, tiles, frames, record, movie, baseline, compare |
 | `godot_ext` | list, call |
 | `godot_debug` | launch, attach, set_break, clear_break, breakpoints, wait, stack, variables, eval, step, pause, continue, stop |
-| `godot_perf` | monitors, profile, snapshot, diff, spikes, stutter |
+| `godot_perf` | monitors, profile, snapshot, diff, orphans, clear, spikes, stutter |
 | `godot_test` | discover, run |
 | `godot_export` | presets, release, debug, pack, patch, templates, gdextensions |
 | `godot_docs` | search, class, member, manual, diff, available |
@@ -101,6 +102,7 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 
 **Project commands:** put GDScript functions in `res://mcp/commands.gd` and they become
 callable through `godot_ext`, for example cheats, test setups or debug shortcuts for your game.
+`godot_status` names them, so agents find them.
 
 ## Verification
 
@@ -108,13 +110,15 @@ The end-to-end suite runs the packaged server against real Godot editors and gam
 It checks file contents, editor state, screenshots, undo and recovery after an interrupted session.
 
 The suite runs on Linux and Windows. GPU, filesystem permissions, window focus and signal
-handling depend on the host. Windows lightmap baking remains unverified because the CI runner lacks a Vulkan GPU.
+handling depend on the host. Lightmap baking needs a Vulkan GPU, which the Windows CI runner lacks, so on
+Windows it is checked in local runs only.
 
 ## Compatibility
 
 | Godot | Coverage |
 | --- | --- |
-| 4.7.x and 4.6.x | Full suite on 4.7.2 and 4.6.1. |
+| 4.8.x and 4.7.x | Full suite on 4.8 and 4.7.2, on Linux and Windows. |
+| 4.6.x | Full local suite on 4.6.1 before releases. |
 | 4.5.x and 4.4.x | Core workflows. We check that the addon loads on 4.4.1. |
 
 <details>
@@ -123,22 +127,46 @@ handling depend on the host. Windows lightmap baking remains unverified because 
 On both versions, `godot_game reload` and file-based `godot_exec` fail on scripts with
 `class_name`. Relative preloads work. Resources created headlessly get a UID
 on the next editor save. Open the editor to replace a resource that already has a UID.
-Open binary scenes (`.scn`) with a UID in the editor before using `godot_node set_many`.
 
 **Godot 4.4 only**
 
+- Open binary scenes (`.scn`) with a UID in the editor before using `godot_node set_many`.
 - Closing scene tabs and capturing Output panel or editor-run output require 4.5+.
   Export plugin output is unavailable. Snippet errors, failed waits and hot-reload parse
-  errors lack the error text or line number. For an editor you started yourself, the
-  addon detects a crash but cannot report the signal.
+  errors lack the error text or line number. For an editor you started yourself, and games
+  started in the editor, the addon detects a crash but cannot report the signal.
 - Save All and Play check every tab because Godot can rewrite all open scenes.
   On Windows, saving a clean read-only scene can leave a `.tmp` copy beside the unchanged original.
 - Our tests with GUT 9.6 and GdUnit4 6.2 time out. The debugger pause-and-continue
-  test fails in about half of runs. The bundled manual covers 4.6 and 4.7, so 4.4 uses the 4.6 manual.
+  test fails in about half of runs. The bundled manual covers 4.6 through 4.8, so 4.4 uses the 4.6 manual.
 
 </details>
 
 ## Working alongside the editor
+
+### Session history and disk usage
+
+`godot_session status` and `end` show counts and observed outside changes first. Those
+changes have no session backup. They cover created, changed and deleted scripts, scenes,
+resources, data files and `project.godot`, not imported assets such as images. For a large list, use `paths` with the session ID and
+`kind: "outside"` or `"files"`. Follow `next_offset` in the same connection, even after `end`.
+
+The server cleans up `.godot/mcp/` once per connection, after the first call that changes or
+captures something, and says in that call's answer what it removed:
+
+| What | Kept for |
+|---|---|
+| Captures and long headless output, also from older versions | 7 days, then the newest 256 MiB. Never less than a day |
+| Session backups, with the copies of deleted files `restore` uses | 30 days |
+| Session backups another version of the server made | 15 days |
+
+The 10 newest sessions of earlier connections stay whatever their age, so the last work is
+still there after a long break. The connection's own sessions, saved project copies, named
+input recordings, captures of other live servers and files with other names stay too.
+
+`godot_session usage` counts files and bytes. `cleanup` previews what the automatic run
+would remove, and deletes only with `apply: true`. `days` and `max_mb` change the limits for
+captures in that call. `excess_bytes` shows how far all of `out/` still exceeds `max_mb`.
 
 ### Saving and resolving conflicts
 
@@ -151,6 +179,7 @@ appear in `also_saved` and have backups for `godot_session revert`.
 | --- | --- |
 | A scene changed on disk | Use `godot_editor open` with `reload: true` to load the file. Add `discard: true` to discard unsaved edits. Use `godot_editor save` with `overwrite: true` to keep the editor copy. |
 | A stale resource warning | Compare copies with `godot_resource diff`, including scripts and nested resources. Use `godot_resource read` with `reload: true, discard: true` to load the file or `godot_resource save` with `overwrite: true` to keep the editor copy. |
+| A property changed in a script on disk | Edits to a resource or to a property the script declares check the script and its bases. Save pending script edits or fix compilation errors before retrying. Reads and engine properties such as `position` still work. Check `godot_editor rescan` for `failed_scripts`. |
 | A script edited both in a tab and on disk | Resolve the conflict in the editor first. `godot_editor stop` with `save: true` saves pending project scripts even when all scenes are clean. |
 | An editor prompt | Check `editor.dialogs` in `godot_status`. Use `godot_editor dialog` with a listed button ID and the exact title if needed. Handle file pickers, settings and unrecognized prompts manually. |
 
@@ -160,16 +189,28 @@ conflict first because saving a resource can rewrite the scene.
 
 ### Files and imports
 
+- `godot_deps unused` includes Ogg Theora video (`.ogv`). Page through both `unused` and
+  `named_elsewhere` with `offset`. Check runtime paths and `impact` before deciding what to delete.
+- `godot_l10n set_many` validates all entries before one CSV write and reimport. Give each
+  key once with its locale values, for example `entries: [{name: "PLAY", values: {en: "Play", es: "Jugar"}}]`.
 - Save or close dirty tabs before `godot_files move`. On 4.5+ the editor reopens saved
   scenes at their new paths. On 4.4, close the tabs first.
 - `godot_import reimport` discovers new assets. Both `set` and `reimport` accept a folder,
   list of paths or pattern. Godot skips unsupported files unless named explicitly.
   Check `failed` even after a partially successful import.
+- An import, copy, bake or editor start that takes over 45 seconds answers `running` and goes on.
+  Call `godot_editor wait` for its result. Other edits are refused until it is done.
 - Without an editor, each `godot_resource create` call starts a fresh Godot process.
   On 4.6+ new resources get a UID immediately.
 
 ### Running and debugging
 
+- `godot_capture screenshot` and scenario screenshots save the full cropped PNG.
+  `max` fits the inline preview to 960 pixels by default. Smaller previews still use
+  the same disk space for the PNG. Frame sequences and movies have their own sizing.
+- `godot_perf profile` reports a 1% low from 100 frames onward. Compare at least 1,000
+  frames after warm-up. `snapshot` and `diff` separate counts from memory bytes.
+  Use `orphans` to inspect nodes currently outside the tree and `clear` to free snapshots.
 - For a muted game that leaves focus with you, use `godot_run start` with `background: true`
   and simulated input. Window placement depends on the desktop. This mode needs a temporary
   `override.cfg` and refuses to replace an existing one.
@@ -225,6 +266,16 @@ npm run build
 node scripts/check-binary.mjs
 ```
 
+For the full local run on Linux, use a desktop session and the packaged server.
+
+```sh
+node scripts/fetch-godot.mjs
+node scripts/fetch-godot.mjs 4.8,4.7.2,4.6.1 --templates
+node scripts/check-addon.mjs
+GODOT_MCP_BIN=dist/godot-mcp GODOT_E2E_VERSIONS=4.8,4.7.2,4.6.1 npm run test:e2e
+```
+
+`npm run test:e2e` alone uses the TypeScript sources and Godot 4.8.
 The executable and archive are in `dist/`. To run directly from the checkout, use
 `node server/src/main.ts`. The server lives in `server/src/` and the editor and runtime
 plugins live in `addons/godot_mcp/`.
@@ -232,7 +283,7 @@ plugins live in `addons/godot_mcp/`.
 ## Releases
 
 [GitHub releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases)
-include the Linux and Windows archives and the corresponding [changelog](CHANGELOG.md) entry.
+include the Linux, Windows and macOS archives and the corresponding [changelog](CHANGELOG.md) entry.
 
 ## Contributions
 

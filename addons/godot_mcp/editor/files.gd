@@ -9,6 +9,10 @@ const McpScriptTabs := preload("res://addons/godot_mcp/editor/content/script_tab
 
 var ctx: McpContext
 var _scripts := McpScriptTabs.new()
+var _checked_scripts := {}
+var _failed_scripts := {}
+## Hash of the source each script last compiled with here: {path: hash}.
+var _compiled := {}
 ## Hash of each open scene's file as the editor loaded or last saved it: {path: sha256}.
 var _disk := {}
 ## Undo history of each scene tab shown since it was loaded: {path: history id}.
@@ -23,6 +27,7 @@ var _saved: Array = []
 
 func setup() -> void:
 	_scripts.setup(ctx.plugin)
+	ctx.server.request_started.connect(_reset_checks)
 	_global_version = _global_history().get_version()
 	if not EditorInterface.has_method("get_unsaved_scenes"):
 		var base := EditorInterface.get_base_control()
@@ -36,6 +41,7 @@ func setup() -> void:
 
 func teardown() -> void:
 	_scripts.teardown(ctx.plugin)
+	ctx.server.request_started.disconnect(_reset_checks)
 	ctx.plugin.scene_changed.disconnect(_sync_tabs)
 	ctx.plugin.scene_saved.disconnect(_on_scene_saved)
 	ctx.plugin.scene_closed.disconnect(_on_scene_closed)
@@ -45,6 +51,7 @@ func methods() -> Dictionary:
 	return {
 		"editor.open_scenes": open_scenes,
 		"files.changed": files_changed,
+		"files.check_script": check_script,
 		"files.check_save": check_save,
 		"files.check_play": check_play,
 		"files.may_save": may_save,
@@ -128,6 +135,7 @@ func files_changed(p: Dictionary) -> Variant:
 	# would stay unknown (no .uid) until some later scan.
 	await settle({})
 	var paths: Array = p.get("paths", [])
+	await _follow_moves(paths)
 	var open := ctx.open_scene_paths()
 	var dirty := _unsaved_scenes()
 	var reloaded: Array = []
@@ -149,14 +157,6 @@ func files_changed(p: Dictionary) -> Variant:
 			continue
 		if FileAccess.file_exists(path):
 			fs.update_file(path)
-			# In a new folder update_file() can leave a UID pointing to the deleted
-			# file until the scan, too late for the parent scene reload below.
-			if path.get_extension() in ["tscn", "scn", "tres", "res"]:
-				var uid := ResourceLoader.get_resource_uid(path)
-				if ResourceUID.has_id(uid):
-					var old := ResourceUID.get_id_path(uid)
-					if old in paths and not FileAccess.file_exists(old):
-						ResourceUID.set_id(uid, path)
 		if resources.has(path) or scripts.has(path):
 			conflicts.append(path)
 		elif from_snippet and open.has(path):
@@ -186,8 +186,38 @@ func files_changed(p: Dictionary) -> Variant:
 		var result: Variant = ctx.server.methods["project.reload"].call(p)
 		if ctx.is_err(result):
 			return result
+	# After the settings: a move also changes the path of the bus layout in them.
+	ctx.server.methods["audio.files_changed"].call({"paths": paths})
 	fs.scan()
 	return {"reloaded": reloaded, "conflicts": conflicts}
+
+
+## Points the uid of each moved file at its new path. update_file() can leave that to the scan in a
+## new folder, too late for the reloads. A loaded script moves along, as in the FileSystem dock: a
+## second copy at the new path would be another type, and resources that use it would not fit the
+## properties of the scripts compiled before the move.
+func _follow_moves(paths: Array) -> void:
+	var script_moved := false
+	for path: String in paths:
+		if (
+			not path.get_extension() in ["gd", "tscn", "scn", "tres", "res"]
+			or not FileAccess.file_exists(path)
+		):
+			continue
+		var uid := ResourceLoader.get_resource_uid(path)
+		if not ResourceUID.has_id(uid):
+			continue
+		var old := ResourceUID.get_id_path(uid)
+		if not old in paths or FileAccess.file_exists(old):
+			continue
+		ResourceUID.set_id(uid, path)
+		if path.ends_with(".gd") and ResourceLoader.has_cached(old):
+			load(old).take_over_path(path)
+			script_moved = true
+	if script_moved:
+		# Scripts that name its class compile again only once the class list has the new path.
+		EditorInterface.get_resource_filesystem().scan()
+		await settle({})
 
 
 ## Brings every loaded script and shader in line with the disk, like the editor does when its
@@ -197,10 +227,16 @@ func files_changed(p: Dictionary) -> Variant:
 func refresh(p: Dictionary) -> Variant:
 	var fs := EditorInterface.get_resource_filesystem()
 	var reloaded: Array = []
+	var failed: Array[String] = []
 	for path: String in Common.project_files():
-		if (path.ends_with(".gd") or path.ends_with(".gdshader")) and reload_from_disk(path):
-			fs.update_file(path)
-			reloaded.append(path)
+		if not (path.ends_with(".gd") or path.ends_with(".gdshader")):
+			continue
+		match reload_from_disk(path):
+			OK:
+				fs.update_file(path)
+				reloaded.append(path)
+			FAILED:
+				failed.append(path)
 	var conflicts := _scripts.conflicts()
 	var wanted: Dictionary = p.get("classes", {})
 	var missing := _missing_classes(wanted)
@@ -221,7 +257,7 @@ func refresh(p: Dictionary) -> Variant:
 				and Time.get_ticks_msec() < deadline
 			):
 				await tree.process_frame
-	return {"reloaded": reloaded, "conflicts": conflicts}
+	return {"reloaded": reloaded, "conflicts": conflicts, "failed": failed}
 
 
 func changed_on_disk(_p: Dictionary) -> Array:
@@ -257,26 +293,92 @@ func stale_uids(_p: Dictionary) -> Variant:
 	return out
 
 
-## Reloads a loaded script or shader whose text differs from the file; scripts with unsaved edits in
-## the script editor are left alone (the editor asks the developer about those). True if reloaded.
-func reload_from_disk(path: String) -> bool:
+func _reset_checks(_peer: int, _method: String) -> void:
+	_checked_scripts.clear()
+
+
+## Check bases first so the derived placeholder gets the new inherited exports.
+func check_script(script: Script) -> Dictionary:
+	if not script is GDScript:
+		return {}
+	var id := script.get_instance_id()
+	if _checked_scripts.has(id):
+		return _checked_scripts[id]
+	_checked_scripts[id] = _check_exports(script)
+	return _checked_scripts[id]
+
+
+func _check_exports(script: GDScript) -> Dictionary:
+	var path := script.resource_path
+	if not path.ends_with(".gd") or path.contains("::"):
+		return check_script(script.get_base_script())
+	if _scripts.unsaved().has(path):
+		return ctx.err("Save the unsaved changes in %s before editing its properties." % path)
+	if not FileAccess.file_exists(path):
+		return ctx.err("Restore %s before editing its properties." % path)
+	var base := check_script(script.get_base_script())
+	if ctx.is_err(base):
+		return base
+	var result := _reload_script(script, base.get("changed", false) or not _compiles(script))
+	if result == FAILED:
+		return ctx.err("Fix the script errors in %s before editing its properties." % path)
+	return {"changed": result == OK}
+
+
+## A script can match its file without compiling: the developer saved a mistake, or the editor
+## opened with one. Only a valid @tool script can say so; compile any other once to find out.
+func _compiles(script: GDScript) -> bool:
+	return (
+		script.can_instantiate()
+		or _compiled.get(script.resource_path) == script.source_code.hash()
+	)
+
+
+## GDScript caches its source. Restore the last working text on failure so a retry
+## cannot mistake a failed compilation for an unchanged script.
+func _reload_script(script: Script, force: bool = false) -> Error:
+	var path := script.resource_path
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return FAILED
+	var text := file.get_as_text().replace("\r\n", "\n")
+	var previous := script.source_code
+	if not force and not _failed_scripts.has(path) and previous.replace("\r\n", "\n") == text:
+		return ERR_SKIP
+	script.source_code = text
+	var error := script.reload(true)
+	if error == ERR_COMPILATION_FAILED:
+		# After a move the first compile fails on the old path of what the script used before. Godot
+		# has forgotten that path now.
+		error = script.reload(true)
+	if error == OK:
+		_failed_scripts.erase(path)
+		_compiled[path] = text.hash()
+		return OK
+	# A base change can invalidate even an unchanged derived script.
+	_failed_scripts[path] = true
+	script.source_code = previous
+	if previous != text:
+		script.reload(true)
+	return FAILED
+
+
+func reload_from_disk(path: String) -> Error:
 	if (
 		not ResourceLoader.has_cached(path)
 		or not FileAccess.file_exists(path)
 		or _scripts.unsaved().has(path)
 	):
-		return false
+		return ERR_SKIP
 	var res := ResourceLoader.load(path)
-	var text := FileAccess.get_file_as_string(path)
-	# GDScript keeps its own source cache, so a reload alone would recompile the old text.
-	if res is Script and (res as Script).source_code != text:
-		(res as Script).source_code = text
-		(res as Script).reload(true)
-		return true
-	if res is Shader and (res as Shader).code != text:
-		(res as Shader).code = text
-		return true
-	return false
+	if res is Script:
+		return _reload_script(res)
+	if res is Shader:
+		var text := FileAccess.get_file_as_string(path)
+		if (res as Shader).code != text:
+			(res as Shader).code = text
+			return OK
+	return ERR_SKIP
 
 
 ## Paths of open scenes with unsaved changes.

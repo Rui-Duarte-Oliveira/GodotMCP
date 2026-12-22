@@ -19,7 +19,10 @@ static func script_reload(d: Window) -> bool:
 		return false
 	for connection: Dictionary in (d as ConfirmationDialog).custom_action.get_connections():
 		var callback: Callable = connection.callable
-		if callback.get_object() != EditorInterface.get_script_editor():
+		# As of 4.8 a child of ScriptEditor owns the confirmation and its callbacks.
+		var owner := callback.get_object() as Node
+		var editor := EditorInterface.get_script_editor()
+		if owner != editor and (owner != d.get_parent() or not editor.is_ancestor_of(owner)):
 			continue
 		for child in (d as ConfirmationDialog).get_ok_button().get_parent().get_children():
 			if child is Button:

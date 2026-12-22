@@ -15,6 +15,10 @@ behaves unexpectedly.
   restart the editor once the developer has saved their work.
 - **Editor busy or gone.** `godot_status` says when the editor is importing, and how the last one
   ended (a crash comes with its last output).
+- **An answer with `running`.** The work goes on in Godot. Collect its result with
+  `godot_editor {action: "wait"}`, which also gives the error if it fails. The next long call
+  drops an uncollected result and only warns if it was an error. If Godot hangs, `godot_editor {action: "stop", force: true}`
+  ends the work.
 - **Imports after copies.** With a running editor, `godot_files` `copy_from` waits for import.
   Check `failed_imports`. Use `godot_import reimport` for new or existing assets even without
   an editor. Check `failed` for partial success. Use `get` for the available option labels.
@@ -24,6 +28,10 @@ behaves unexpectedly.
   have a `class_name`. Restart the run instead. Closing a scene after a
   save (`close: true`) needs 4.5.
 
+- **macOS (experimental).** `real: true` input is not available. Use in-engine input, and `Cmd`
+  instead of `Ctrl` for Godot's own shortcuts (`Cmd+C`). A `background` game can show and take
+  focus while it starts.
+
 ## Values
 
 - **Text properties** (String, StringName, NodePath) take plain text or one literal: `&"JOIN"`,
@@ -32,6 +40,8 @@ behaves unexpectedly.
 - **Enum properties** take the constant's name, with or without its class.
 - **Typed arrays** take a plain list (`[preload("res://a.tres")]`); the property types it.
   `"Item.new()"` and `{"type": "Item", …}` items make new sub-resources.
+- **Typed dictionaries** as JSON objects read each key as the key type (`"1"`,
+  `"preload(\"res://a.tres\")"`) and make new sub-resources from values like typed arrays do.
 - **Rewriting a resource file:** `godot_resource create {replace: true}` keeps its uid, so
   references by uid stay valid. Without an editor this needs Godot 4.6+. A file the editor just
   created is known by uid only after its scan (`godot_editor rescan`).
@@ -43,7 +53,8 @@ behaves unexpectedly.
   On 4.5+, moving a scene or folder reopens saved tabs at their new paths.
   `godot_editor` `state` lists tabs whose file is gone under `missing`.
 - **Stale scene properties.** A scene keeps values for an `@export` that was removed or renamed;
-  Godot drops them on load without a word. `godot_validate` `resources` warns about them.
+  Godot drops them on load without a word. `godot_validate` `resources` warns about them, and
+  reports connections to methods that no longer exist as errors.
 - **A closed scene you edit is opened in a tab.** `godot_editor {action: "save", scene, close: true}`
   saves it and closes the tab again.
 - **`also_saved`.** Godot can rewrite other loaded resources when saving. Keep and report
@@ -52,7 +63,7 @@ behaves unexpectedly.
   then fails, check the error for files already saved and inspect `godot_session` `status`
   before retrying. Other edits may still be live in the editor.
 - **`godot_node` `set_many` on closed scenes** rewrites their files and previews by default.
-  Open scenes are edited live. On Godot 4.4 and 4.5, open binary scenes (`.scn`) with a
+  Open scenes are edited live. On Godot 4.4, open binary scenes (`.scn`) with a
   UID first so the editor preserves it.
 - **`godot_refactor` previews by default.** Repeat the same call with `dry_run: false` to apply.
   A property is renamed from its declaring script; receivers of unknown type are listed, not
@@ -69,14 +80,29 @@ behaves unexpectedly.
   and a scene you saved together with edits that were not yours.
 - A session lasts as long as you keep making calls, so held input stays held until you release
   it or end the session.
-- `outside` (`status`, `end`) lists files created or changed since the session began that the
-  server did not write. They are not backed up, and `revert` cannot restore them. `end` counts
-  the files of earlier sessions; `status` lists them.
+- `outside` lists observed changes without a session backup, deleted files and `project.godot`
+  included. `revert` cannot restore them. It leaves out imported assets such as images.
+  `earlier_outside` has those of earlier sessions, also ones that ended after a quiet period.
+  `status` and `end` put counts and outside changes first. Large lists show examples and
+  folder counts. For earlier sessions, pass `earlier_next_offset` back as `status`'s `offset`.
+  Use `paths` with the session ID, `kind: "files"` or `"outside"`, and `offset` from
+  `next_offset` to recover all paths. This history lasts until disconnect.
+- Once per connection, the first call that changes or captures something also removes old files
+  from `.godot/mcp/` and says so. Captures last `days` (7) and fit `max_mb` (256 MiB), but none
+  go within a day. Backups, with the deleted files `restore` can bring back, last 30 days, or 15
+  when another version of the server made them. Your own sessions and the 10 newest others
+  always stay. This is irreversible: copy a capture you need
+  for longer with `save`, and `revert` or `restore` old work before other edits.
+- `godot_session cleanup` previews the same removal. `apply: true` deletes. `days` and `max_mb`
+  affect captures only. `backups_of_deleted_files` names the sessions whose copies of deleted
+  files would go. Saved project copies, named replays, unknown files and output from other live
+  servers stay and do not count towards `max_mb`. `excess_bytes` is how far all of `out/` still
+  exceeds it. `skipped` counts what changed or could not be removed.
 
 ## godot_exec
 
 - `.godot/mcp/exec.log` records code or the script path, arguments and environment variable
-  names. Keep secrets out of the code and arguments.
+  names, and the arguments of `godot_ext` calls. Keep secrets out of the code and arguments.
 - Helpers go in top-level `func` blocks. `tree`, `scene` and `editor` (game: `root`) are typed, so
   `:=` works on them, but not on a Variant such as `get_node()`: write
   `var hud: Control = scene.get_node("UI/HUD") as Control`.
@@ -100,6 +126,8 @@ behaves unexpectedly.
   before saving it in the editor, then run `godot_uid check`.
 - Snippets list up to ten errors and warnings. `errors_omitted` counts additional entries.
   Snippet line numbers refer to the supplied code. Game log stacks use the generated script.
+- **A snippet that times out in a game** may still be running, because GDScript cannot be
+  stopped. The game answers other calls meanwhile. Give loops that `await` an end of their own.
 - Warnings are ignored in snippets, even those the project treats as errors.
 
 ## Code
@@ -114,6 +142,11 @@ behaves unexpectedly.
   enough: it reloads scripts changed on disk first (`reloaded`). `godot_editor` `rescan` is for
   assets, imports and files the editor has not scanned. `ignore: ["CODE"]` leaves out a warning
   kind and counts it.
+- **Changed exports.** Edits to a resource, or to a node property its script declares, check
+  the script and its bases first, even if the old property still exists in the editor.
+  Resolve unsaved typing or compilation errors before retrying. Reads and a node's engine
+  properties (`position`, theme overrides) work meanwhile. `godot_editor rescan` lists
+  `failed_scripts` separately from `reloaded` and `conflicts`.
 - **Script-editor conflict.** A script with unsaved changes in the script editor is not reloaded
   from disk. Direct writes to it are refused. Scene saves and Play can also save unrelated
   script tabs. If a file changed on disk since the tab loaded or saved it, `rescan` and
@@ -124,12 +157,22 @@ behaves unexpectedly.
   and refuses to quit until you resolve them.
   A clean tab can still show old text until Godot regains focus after a script reload.
 - `godot_code` actions that take `symbol` without `line` point at its first occurrence in code.
-  References and renames skip strings and comments. Check string-based calls separately.
+  References and renames skip strings and comments. Check string-based calls separately. Renaming
+  a method also changes the scene connections that call it. Its `warnings` list animation tracks
+  that call it and connections it could not resolve.
 - `godot_deps` `impact` also counts scripts that use a `class_name` or autoload name. On a
   folder it adds up every file in it. `breaks` fail to load or parse. `further` still load.
   `orphans` lose their last path from the game and may still have test callers.
-- `godot_deps` `unused` sees only Godot's own formats; `named_elsewhere` lists files a build
-  script or manifest names, which may still be needed.
+- `godot_deps unused` finds unreferenced files, including `.ogv` video. A single
+  `offset` pages both `unused` and `named_elsewhere` (mentions in manifests or scripts).
+  Follow whichever of `next_offset` and `named_elsewhere_next_offset` remains. Compare
+  counts with `total` and `named_elsewhere_total`. Keep filters and the project unchanged
+  while paging. A second pass with `transitive: true` and no art filter finds whole chains.
+  Review runtime paths, directory enumeration, export scripts and unreadable binaries.
+  Check `impact` on the proposed group and test the affected flows before deleting anything.
+- Use `godot_l10n set_many` with one entry per translation key, for example
+  `entries: [{name: "PLAY", values: {en: "Play", es: "Jugar"}}]`. Duplicate keys or unknown
+  locales stop the whole batch before writing. Use `add_locale` first for new columns.
 
 ## Tests
 
@@ -149,6 +192,11 @@ behaves unexpectedly.
   the previous run first.
 - **Command-line runs.** With `until_exit: true`, check `exit_code` even when the tool succeeds.
   `output` holds the last 100 lines. Page through the rest with `godot_logs` `read` and `run`.
+- **Engine options in `args`** (`--resolution`, `--max-fps`, …) reach only the game. Start with
+  `mode: "process"` and set the window, VSync or frame cap in `godot_exec`, for example
+  `DisplayServer.window_set_size(Vector2i(1920, 1080))`.
+- **Crashes.** The interrupted call and `godot_run` `list` say `crashed` with the signal. Read
+  the backtrace with `godot_logs`, or in `.godot/mcp/game-crash.log` for a run in the editor.
 - **Determinism check.** Run the runner twice with `until_exit` (same seed, or different `args`)
   and compare the line that prints the state hash.
 - **New UIDs.** Other processes read `.godot/uid_cache.bin`, which only the editor writes.
@@ -171,19 +219,44 @@ behaves unexpectedly.
   `godot_game` `wait` on a condition.
 - **Fast events** (a 0.2 s animation): one game-side `godot_exec` that sends the input and samples
   over awaited frames is more reliable than separate calls.
+- **Click buttons with `godot_input` `mouse`.** Emitting `pressed` skips the input path, so it
+  works even when the button is disabled or covered. A click with `node` or `text` returns a
+  `warning` when another Control took it. `godot_ui` `audit` lists
+  completely `covered` buttons.
 - **The developer's mouse and keys reach a running game.** Captures say when the mouse moved a
   captured-mouse camera. `godot_input {action: "block"}` keeps their input out until
   `godot_input {action: "block", on: false}` or the session ends. This also blocks
   the agent's `real: true` input. In-engine input still works. A blocked press can still show
   in `is_action_just_pressed` for one frame.
+- **A covered game window can almost stop on Linux.** The desktop hardly draws a window nobody
+  sees, so timers and animations barely advance while seconds pass.
+  `godot_game {action: "wait", seconds: 1}` then reports almost no `frames`. Turn VSync off before you call a game slow or frozen:
+  `godot_exec {action: "run", target: "game", code: "DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)\nEngine.max_fps = 60"}`,
+  or start the game with `background: true`, which does this by itself. A game that turns VSync
+  on later, for example from its saved options, needs the call again.
+- **A long `godot_exec` or `godot_ext` call in a game the editor started** holds up every editor
+  call, also `godot_run stop`, until it ends or times out. Keep `timeout` short there, or start the
+  game with `mode: "process"`.
 - **After a play-test**, also a failed one: `godot_input {action: "release"}`, and lift a block.
 - **A game stopped on a script error** says so, with file and line, in every refused call.
   `godot_debug {action: "continue"}` resumes it, even without a debug session.
 
+- For a drag, pass viewport coordinates. On an 80 × 40 grid starting at the origin,
+  `pos: "Vector2(440, 220)", to: "Vector2(120, 60)"` moves from cell (5, 5) to (1, 1)
+  at native and quarter window scale. Compare the release event's position with the cell
+  your handler selects. Check focus before using `real: true`.
+- For a missed 3D ray, check collision shapes, face orientation, layer and query mask.
+  Compare the same `intersect_ray` call with and without `await tree.physics_frame`
+  in `godot_exec` targeting the game. Both hit a stationary unit box at the origin with
+  a ray from (0, 2, 0) to (0, −2, 0) and layer and mask set to 4.
+
 ## Screenshots and measuring
 
-- **Screenshots are the largest results.** A small `max` is enough for framing and diagnosis;
-  ask for more only for an acceptance shot. Check positions with `godot_game` `near` first.
+- For game and scenario screenshots, `max` fits only the inline JPEG (960 by default,
+  0 for no resizing). `width` and `height` describe the preview. The PNG under `out/`
+  and any `save` copy keep the full crop from the same frame. `png` gives its dimensions
+  when different. `source` is the viewport before cropping. Allow space for larger files.
+  Frame sequences and movies still use their own sizing rules.
 - **Staged shots.** `from` (a Marker3D path), or `position` with `look_at`, shoots through a
   temporary camera; the game's own camera and HUD stay as they are. `hide` removes nodes from the
   shot.
@@ -197,9 +270,27 @@ behaves unexpectedly.
   min, avg and max, and draw calls by pass. `process_max_ms` and `physics_max_ms` are peaks
   from Godot's last one-second interval. Process time includes rendering. Raw time monitors
   such as `time_process` use seconds, and raw memory monitors use bytes. For per-frame
-  timings split into processing and rendering, use `godot_perf profile`.
+  timings use `godot_perf profile`.
+- `frame_ms` measures wall time between process frames. `fps` is frames divided by
+  elapsed seconds. The p99 uses the sorted frame at zero-based index `floor(0.99 × frames)`.
+  With 100+ frames, `fps_1pct_low` is 1,000 divided by the mean ms of the slowest 1%,
+  rounding the count up (`slow_frames`). The default 120 frames use just two. Compare
+  1,000+ after warm-up at the same resolution, renderer, VSync, frame cap and workload.
+  For late frames at 60 FPS, use `spikes` with `threshold_ms: 16.6667`.
+- `render_ms` measures draw submission. GPU execution time needs separate measurement.
+  Use a rendered run. `capped: true` means sampling reached 20,000 frames. For timed
+  requests the editor estimates 60 frames per second for script profiling. Check
+  `script_frames` when sample counts differ or choose a fixed frame count.
+- Compare `snapshot` and `diff` across repeated work and cleanup. `memory_bytes` reports
+  Godot's static allocation and available rendering counters, with signed deltas and
+  `null` for unavailable measurements. Process memory can differ. Resource counts are
+  included in non-node objects. Use `orphans` for current examples outside the tree
+  (debug builds on 4.6+). Pooled nodes and nodes waiting for deletion can appear too.
+  Reuse snapshot names or `clear` a run. The connection holds up to 128 snapshots.
+  After exit pass the run ID and both snapshot names to `diff`.
 
 ## Docs
 
 - `godot_docs` holds the class reference of the project's exact engine version, and the manual
-  closest to it (4.6 or 4.7; 4.4 and 4.5 get 4.6).
+  closest to it (4.6 through 4.8). Godot 4.4 and 4.5 get 4.6. The default `diff` compares
+  4.7 and 4.8. Pass `from` and `to` for other versions.

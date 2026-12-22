@@ -92,10 +92,11 @@ func screenshot(p: Dictionary) -> Variant:
 	if typeof(cropped) == TYPE_DICTIONARY:
 		return cropped
 	var img: Image = cropped
-	_fit(img, int(p.get("max", 1280)))
+	var png_size := img.get_size()
 	var saved := _save_png(img, str(p.path))
 	if not saved.is_empty():
 		return saved
+	_fit(img, int(p.get("max", 960)))
 	if p.has("jpeg"):
 		var rgb := img.duplicate() as Image
 		rgb.convert(Image.FORMAT_RGB8)
@@ -105,6 +106,8 @@ func screenshot(p: Dictionary) -> Variant:
 		"height": img.get_height(),
 		"source": "%dx%d" % [source.x, source.y],
 	}
+	if img.get_size() != png_size:
+		out.png = {"width": png_size.x, "height": png_size.y}
 	if stage.has("camera"):
 		out.camera = stage.camera
 	var real := rt.real_input_note(3.0)

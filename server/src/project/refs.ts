@@ -49,6 +49,19 @@ export function uidText(id: bigint): string {
   return `uid://${out}`;
 }
 
+/** The number behind a uid:// text, the inverse of uidText. */
+export function uidNumber(uid: string): bigint {
+  let id = 0n;
+  for (const c of uid.slice("uid://".length)) id = id * 34n + BigInt(c >= "a" ? c.charCodeAt(0) - 97 : Number(c) + 25);
+  return id;
+}
+
+/** The uid an .import sidecar, or the first line of a text scene or resource, declares. */
+export function declaredUid(file: string, text: string): string | undefined {
+  if (file.endsWith(".import")) return /^uid="(uid:\/\/[^"]+)"/m.exec(text)?.[1];
+  return /\buid="(uid:\/\/[^"]+)"/.exec(text.split("\n", 1)[0]!)?.[1];
+}
+
 export function newUid(taken?: { has(uid: string): boolean }): string {
   for (;;) {
     const id = randomBytes(8).readBigUInt64BE() & 0x7fffffffffffffffn;
@@ -139,12 +152,11 @@ export class ProjectIndex {
         const uid = (this.cache.get(file) ?? "").trim();
         if (uid.startsWith("uid://")) this.addUid(uid, owner, "sidecar");
       } else if (file.endsWith(".import")) {
-        const m = /^uid="(uid:\/\/[^"]+)"/m.exec(this.cache.get(file) ?? "");
-        if (m) this.addUid(m[1]!, file.slice(0, -7), "import");
+        const uid = declaredUid(file, this.cache.get(file) ?? "");
+        if (uid) this.addUid(uid, file.slice(0, -7), "import");
       } else if (/\.(tscn|tres)$/.test(file)) {
-        const first = (this.cache.get(file) ?? "").split("\n", 1)[0]!;
-        const m = /\buid="(uid:\/\/[^"]+)"/.exec(first);
-        if (m) this.addUid(m[1]!, file, "header");
+        const uid = declaredUid(file, this.cache.get(file) ?? "");
+        if (uid) this.addUid(uid, file, "header");
       } else if (BINARY.test(file)) {
         const header = readBinaryHeader(project.abs(file));
         if (!header) this.unread.push(file);

@@ -38,14 +38,19 @@ static func target(ctx: Object, p: Dictionary) -> Variant:
 		return ctx.err(
 			'Pass path: "res://….tres", or node (and property) for a resource on a scene node.'
 		)
+	# A script that cannot reload blocks edits (see parse_values), not reading what the editor has.
 	var prop := str(p.get("property", ""))
+	var checked: Dictionary = ctx.check_script(obj, prop)
 	if not prop.is_empty():
 		if not has_property(obj, prop):
+			if ctx.is_err(checked):
+				return checked
 			return ctx.err('%s has no property "%s"%s.' % [label, prop, did_you_mean(obj, prop)])
 		var sub: Variant = obj.get(prop)
 		if not sub is Resource:
 			return ctx.err("%s:%s holds no resource; set one first." % [label, prop])
 		obj = sub
+		ctx.check_script(obj)
 		label = "%s:%s" % [label, prop]
 	if not obj is Resource:
 		var message := (
@@ -109,7 +114,8 @@ static func new_resource(ctx: Object, type: String) -> Variant:
 
 
 ## Parses a wire value for `prop` of `obj`. An object {"type": "StyleBoxFlat", …props}, or
-## "StyleBoxFlat.new()", makes a new built-in resource. Returns {"value": v} or an error.
+## "StyleBoxFlat.new()", makes a new built-in resource, also in a typed array or dictionary of
+## resources. Returns {"value": v} or an error.
 static func value_for(ctx: Object, obj: Object, prop: String, raw: Variant) -> Dictionary:
 	var info: Dictionary = Value.property_info(obj, prop)
 	if info.get("type", TYPE_OBJECT) == TYPE_OBJECT:
@@ -121,12 +127,15 @@ static func value_for(ctx: Object, obj: Object, prop: String, raw: Variant) -> D
 			return {"value": made}
 	var current: Variant = obj.get(prop)
 	if (
-		typeof(raw) == TYPE_ARRAY
-		and typeof(current) == TYPE_ARRAY
-		and current.get_typed_builtin() == TYPE_OBJECT
-		and raw.any(func(item: Variant) -> bool: return _spec(item) != null)
+		typeof(raw) == typeof(current)
+		and (
+			(current is Array and current.get_typed_builtin() == TYPE_OBJECT)
+			or (current is Dictionary and current.get_typed_value_builtin() == TYPE_OBJECT)
+		)
 	):
-		return _resource_items(ctx, raw, current)
+		raw = _with_new_resources(ctx, raw)
+		if ctx.is_err(raw):
+			return raw
 	return ctx.parse_for(obj, prop, raw)
 
 
@@ -142,21 +151,18 @@ static func _spec(raw: Variant) -> Variant:
 	return null
 
 
-## Items of a typed resource array: "X.new()" and {"type": X, …} build new resources, other items
-## parse as usual. Returns {"value": typed array} or an error.
-static func _resource_items(ctx: Object, raw: Array, like: Array) -> Dictionary:
-	var items: Array = []
-	for i in raw.size():
-		var spec: Variant = _spec(raw[i])
-		var parsed: Dictionary = (
-			{"value": build(ctx, spec)} if spec != null else Value.from_json(raw[i])
-		)
-		if parsed.has("_error"):
-			return parsed
-		if ctx.is_err(parsed.value):
-			return ctx.err("Element %d: %s" % [i, parsed.value._error])
-		items.append(parsed.value)
-	return Value.typed_array(items, like)
+## Copy of an array or dictionary with a new resource for each "X.new()" and {"type": X, …} in it,
+## or an error.
+static func _with_new_resources(ctx: Object, raw: Variant) -> Variant:
+	var items: Variant = raw.duplicate()
+	for key: Variant in (raw if raw is Dictionary else range(raw.size())):
+		var spec: Variant = _spec(raw[key])
+		if spec == null:
+			continue
+		items[key] = build(ctx, spec)
+		if ctx.is_err(items[key]):
+			return ctx.err("Element %s: %s" % [key, items[key]._error])
+	return items
 
 
 ## Resource from {"type": "…", prop: value, …}.
@@ -175,6 +181,9 @@ static func build(ctx: Object, spec: Dictionary) -> Variant:
 
 ## Sets a property immediately (on objects not yet in the editor). Returns null or an error.
 static func set_now(ctx: Object, obj: Object, prop: String, raw: Variant) -> Variant:
+	var checked: Dictionary = ctx.check_script(obj)
+	if ctx.is_err(checked):
+		return checked
 	if not has_property(obj, prop):
 		return ctx.err(
 			'%s has no property "%s"%s.' % [obj.get_class(), prop, did_you_mean(obj, prop)]
@@ -188,6 +197,9 @@ static func set_now(ctx: Object, obj: Object, prop: String, raw: Variant) -> Var
 
 ## Parses every value of `values` for `obj`. Returns {prop: value} or an error.
 static func parse_values(ctx: Object, obj: Object, values: Dictionary, label: String) -> Variant:
+	var checked: Dictionary = ctx.check_script(obj)
+	if ctx.is_err(checked):
+		return checked
 	var out := {}
 	for key in values:
 		var prop := str(key)
@@ -325,6 +337,13 @@ static func project_files() -> Array:
 
 
 static func current_screen() -> String:
+	# In 4.8 the legacy main screen container is empty. Detached docks can be visible too.
+	if EditorInterface.has_method("get_dock_by_name"):
+		for label in SCREEN_CLASSES.values():
+			var dock: Control = EditorInterface.call("get_dock_by_name", label)
+			if dock != null and dock.visible and dock.get_parent().is_class("EditorMainScreen"):
+				return label
+		return ""
 	for child in EditorInterface.get_editor_main_screen().get_children():
 		if child is Control and (child as Control).visible:
 			# Godot 4.7 wraps some screens (Script, Game) in a WindowWrapper.

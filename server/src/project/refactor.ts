@@ -88,7 +88,7 @@ function extTarget(index: ProjectIndex, e: { path?: string; uid?: string } | und
 }
 
 /** Script attached to each node, and the scene each instance node instantiates. */
-function sceneMaps(index: ProjectIndex, sections: Section[]) {
+export function sceneMaps(index: ProjectIndex, sections: Section[]) {
   const ext = extResources(sections);
   const scriptOf = new Map<string, string>();
   const instanceOf = new Map<string, string>();

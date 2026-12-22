@@ -1,5 +1,111 @@
 # Changelog
 
+## [3.3.0] - 2026-12-22
+
+### macOS (experimental)
+
+- The server runs on macOS with Apple silicon. It uses Godot's Library folders, finds
+  `Godot.app` in the Applications folders or behind Homebrew's `godot` link, and exports and
+  runs `.app` builds. Real desktop input (`real: true`) is not available there.
+
+### Editor and files
+
+- Files moved, restored or reverted with no editor open load in the next game or headless
+  run. Godot's uid and class caches still held the old paths, so moved scripts were not found.
+- `godot_code rename` of a method also changes the scene connections that call it, and warns
+  about animation tracks that do. `godot_validate` reports connections to missing methods.
+- `godot_project` edits with an open editor keep what someone else wrote to `project.godot`
+  since the editor read it. The editor's save dropped it, also on undo.
+- `godot_sprites` no longer leaves an existing file marked as unsaved, which blocked every
+  later scene save and could write a deleted file back.
+- Node and resource property edits reload changed GDScripts and their bases before
+  looking up exports. Removed properties, unsaved typing and scripts that do not
+  compile stop the edit. Reads and a node's engine properties, such as `position`,
+  still work. `godot_editor rescan` lists scripts that failed to reload.
+- `godot_files move` keeps links in open scenes and loaded resources when the script of
+  their class moves. With `@tool` scripts the next save dropped them. A script open in
+  the script editor follows its file.
+- Typed dictionaries given as JSON objects take keys such as `"1"` or
+  `"preload(\"res://a.tres\")"`, and `{"type": …}` or `X.new()` for new resources as
+  values. Untyped ones take `preload("…")` keys, which were saved as text.
+- Closing or moving a scene no longer crashes Godot 4.7 while the inspector shows a
+  resource that the scene uses.
+- 3D camera moves wait for the editor to finish easing before reporting the transform.
+- `godot_audio` edits work when the project stores its bus layout as a `uid://`. They no
+  longer leave the layout marked as unsaved. `godot_session revert` restores the live
+  buses too, and they follow a layout that `godot_files move` moves.
+- Closed binary scene previews now flag the same UID restriction as saves. On
+  4.4, open these scenes in the editor first. Godot 4.5 can preserve the UID.
+- Long imports, bakes, editor starts and rescans answer within 45 seconds that they are still
+  running, before clients such as Codex give up. `godot_editor wait` returns the result,
+  and the same call made again joins the one that runs. Other edits are refused meanwhile
+  with the name of what runs, which `godot_status` shows too. Imports in an open editor
+  have no time limit, and those without one get an hour. `godot_editor stop` with
+  `force: true` ends either.
+- `godot_import set` with an open editor imports each file once instead of twice.
+- `godot_editor stop` and `restart` no longer wait for a save prompt after
+  `godot_project set`.
+- `godot_status` shows the server version and says what to do when the project's addon or
+  the one the open editor loaded is another version. `godot_project open` updates the
+  addon, as a server start does, and says so. Neither replaces an addon newer than the
+  server.
+- `godot_session status` and `end` put unbacked changes first, also those of earlier
+  sessions (`earlier_outside`). They now include deleted files and `project.godot`. Use
+  `paths` to read complete lists by session ID until disconnect.
+- `godot_deps unused` pages both result lists and includes Ogg Theora videos.
+  `godot_l10n set_many` validates translation keys and locales before a single
+  CSV write and reimport.
+
+### Running games and snippets
+
+- `godot_ext call` fails when the command gets wrong arguments or hits a script error, and
+  lists other errors it caused (Godot 4.5+). Both used to return `null`, like a command that
+  worked. Arrays and dictionaries come back as JSON.
+- `godot_ext call` follows the rules of `godot_exec`: `allow_exec: false` disables it, calls are
+  logged to `.godot/mcp/exec.log`, and it is refused while the developer has paused the agent. It
+  takes a `timeout` (default 120 s, up to 600). `godot_status` names the project's commands.
+- A server that connects while the developer has paused the agent stays paused. It could still
+  run code in games.
+- `godot_debug eval` fails for an expression Godot cannot evaluate instead of returning
+  `null`. A breakpoint whose condition fails stops and says so instead of never stopping.
+- `godot_exec` keeps the exact text of strings that span lines. Errors in project code
+  also name the snippet line, or the file and line, that led to them.
+- A snippet or wait that times out no longer blocks later calls to that game. The error
+  tells a snippet that may still be running from a frozen game.
+- A game that crashes says so, with the signal and the start of the backtrace, in the call
+  it interrupted. `godot_run list` shows `crashed (…)`.
+- Games started with `background: true` run at full speed on Linux desktops that hardly draw
+  windows nobody sees. They ran at under one frame per second. VSync is off in these games unless
+  they turn it on themselves, with a limit of 60 FPS unless the project sets its own.
+- `godot_run start` warns when `args` holds engine options such as `--resolution`, which
+  only the game receives.
+- `godot_input mouse` warns when another Control took a click meant for `node` or `text`.
+  `godot_ui audit` lists buttons `covered` by one.
+
+### Capture and performance
+
+- Game and scenario screenshots save the full cropped PNG. `max` fits the inline
+  JPEG only, with a default of 960 pixels. PNGs can take more disk space.
+- The server cleans up `.godot/mcp` once per connection and says what it removed: captures
+  after 7 days or over 256 MiB, also those of older versions, and session backups after 30
+  days, or 15 when another version made them. The 10 newest always stay. The first run in an old project can free
+  hundreds of MB. Deleted files that only an expired backup held can no longer be restored.
+  Named replays and files with other names stay.
+- `godot_session usage` reports disk use. `cleanup` previews what would go.
+- `godot_session revert` changes nothing when files are missing from the backup.
+- `godot_perf profile` reports 1% lows for samples of at least 100 frames. Timed
+  samples flag the frame cap and differences in script profiler sample counts.
+- Snapshot comparisons show signed memory deltas and exclude orphan nodes from
+  non-node growth. Inspect current examples with `orphans`. Reuse names or
+  `clear` snapshots for a run when approaching the 128-snapshot limit.
+
+### Godot 4.8
+
+- Bundle the 4.8 manual and import choices. Use the correct export template
+  directory and compare 4.7 with 4.8 by default in `godot_docs diff`.
+- Support the new editor docks, script reload dialog, mesh and collision shape
+  choices, placeholder errors and language server warning codes.
+
 ## [3.2.1] - 2026-12-15
 
 - `godot_node set_many` keeps existing external resource IDs when editing closed

@@ -10,9 +10,10 @@ signal game_event(session_id: int, event: String, data: Dictionary)
 const Snippet := preload("res://addons/godot_mcp/runtime/handlers/exec.gd")
 const Value := preload("res://addons/godot_mcp/core/value.gd")
 const STACK_WAIT_MS := 1500
+const CANCEL_WAIT_MS := 2000
 
 var _states := {}  # session_id -> "started" | "stopped" | "breaked"
-var _ready_sessions := {}  # session_id -> true once the runtime said hello
+var _ready_sessions := {}  # session_id -> the game's process id, once the runtime said hello
 ## session_id -> {reason, can_debug, stack: [{file, line, function}]} while it is stopped.
 var _breaks := {}
 var _hooked := {}  # session_id -> the ScriptEditorDebugger whose signals we listen to
@@ -33,7 +34,7 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 		"mcp:event":
 			var event := str(msg.get("event", ""))
 			if event == "hello":
-				_ready_sessions[session_id] = true
+				_ready_sessions[session_id] = int(msg.data.pid)
 			game_event.emit(session_id, event, msg.get("data", {}))
 	return true
 
@@ -152,6 +153,11 @@ func is_ready(session_id: int) -> bool:
 	return _ready_sessions.has(session_id)
 
 
+## Process id of a ready game, else 0.
+func pid(session_id: int) -> int:
+	return _ready_sessions.get(session_id, 0)
+
+
 func state(session_id: int) -> String:
 	return _states.get(session_id, "stopped")
 
@@ -175,20 +181,29 @@ func call_game(
 		return {"_error": "That game is no longer running."}
 	# A file godot_exec runs is on the stack under its own path (Godot 4.6+), not under SNIPPET_DIR.
 	var own_file := str(params.file) if method == "exec" and params.has("file") else ""
+	if method == "ext.call":
+		own_file = "res://mcp/commands.gd"
 	var id := _next_id
 	_next_id += 1
 	var reply := {}
 	var on_response := func(rid: int, msg: Dictionary) -> void:
 		if rid == id:
 			reply.merge(msg)
+	var send := func(msg: Dictionary) -> void:
+		session.send_message("mcp:request", [JSON.stringify(msg, "", false, true)])
 	response_received.connect(on_response)
-	session.send_message(
-		"mcp:request",
-		[JSON.stringify({"id": id, "method": method, "params": params}, "", false, true)]
-	)
+	send.call({"id": id, "method": method, "params": params})
 	var deadline := Time.get_ticks_msec() + timeout_ms
+	var cancelled := false
 	var tree := Engine.get_main_loop() as SceneTree
-	while reply.is_empty() and Time.get_ticks_msec() < deadline and session.is_active():
+	while reply.is_empty() and session.is_active():
+		if Time.get_ticks_msec() >= deadline:
+			if cancelled:
+				break
+			# A game that still runs answers this at once and is free for the next call.
+			cancelled = true
+			deadline += CANCEL_WAIT_MS
+			send.call({"method": "request.cancel", "params": {"id": id}})
 		if state(session_id) == "breaked":
 			# A runtime error in a snippet's own call chain stops the game under the debugger; resume
 			# it so the snippet returns its error instead of leaving the game stopped.

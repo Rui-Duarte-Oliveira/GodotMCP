@@ -129,7 +129,10 @@ func list(_p: Dictionary) -> Variant:
 	var sessions: Array = ctx.debugger.active_sessions().map(
 		func(id: int) -> Dictionary:
 			return {
-				"session": id, "state": ctx.debugger.state(id), "ready": ctx.debugger.is_ready(id),
+				"session": id,
+				"state": ctx.debugger.state(id),
+				"ready": ctx.debugger.is_ready(id),
+				"pid": ctx.debugger.pid(id),
 			}
 	)
 	return {

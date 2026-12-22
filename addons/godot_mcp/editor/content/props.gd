@@ -138,6 +138,9 @@ static func plan(ctx: McpContext, target: Object, values: Dictionary, label: Str
 		var path := str(key).split(":")
 		var obj: Object = target
 		for i in path.size() - 1:
+			var outer := ctx.check_script(obj, path[i])
+			if ctx.is_err(outer):
+				return outer
 			var hop := "%d:%s" % [obj.get_instance_id(), path[i]]
 			var next: Variant = created.get(hop, obj.get(path[i]) if path[i] in obj else null)
 			if typeof(next) != TYPE_OBJECT or next == null:
@@ -150,6 +153,9 @@ static func plan(ctx: McpContext, target: Object, values: Dictionary, label: Str
 				)
 			obj = next
 		var prop := path[path.size() - 1]
+		var checked := ctx.check_script(obj, prop)
+		if ctx.is_err(checked):
+			return checked
 		if not prop in obj:
 			return ctx.err(
 				(
@@ -245,12 +251,17 @@ static func _parse(ctx: McpContext, obj: Object, prop: String, raw: Variant) -> 
 	if not info.is_empty() and int(info.type) == TYPE_OBJECT and typeof(raw) == TYPE_STRING:
 		var cls := str(raw)
 		if ClassDB.class_exists(cls) and ClassDB.can_instantiate(cls):
-			var base := str(info.hint_string).split(",")[0]
-			if (
-				not base.is_empty()
-				and ClassDB.class_exists(base)
-				and not ClassDB.is_parent_class(cls, base)
-			):
-				return {"_error": "%s is not a %s." % [cls, base]}
+			# Godot 4.8 lists the concrete mesh and shape choices before the base class. "-Class"
+			# only hides a choice from the inspector.
+			var bases := str(info.hint_string).split(",", false)
+			var allowed := bases.is_empty()
+			for base in bases:
+				if base.begins_with("-"):
+					continue
+				if not ClassDB.class_exists(base) or ClassDB.is_parent_class(cls, base):
+					allowed = true
+					break
+			if not allowed:
+				return {"_error": "Choose a compatible type for %s instead of %s." % [prop, cls]}
 			return {"value": ClassDB.instantiate(cls), "new": true}
 	return ctx.parse_for(obj, prop, raw)

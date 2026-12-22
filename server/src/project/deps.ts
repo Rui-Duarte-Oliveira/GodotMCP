@@ -107,12 +107,13 @@ export function cycles(ctx: Ctx, path?: string, limit = 20) {
 
 /** Engine-loaded files that nothing references by path. */
 const IMPLICIT = /(^|\/)(default_bus_layout\.tres|default_env\.tres|icon\.svg|export_presets\.cfg|project\.godot)$/;
-const ASSET_TYPES = ["scene", "resource", "image", "audio", "font", "shader", "model", "script"];
-const ART = new Set([...TYPES.image!, ...TYPES.audio!, ...TYPES.font!, ...TYPES.shader!]);
+const ASSET_TYPES = ["scene", "resource", "image", "audio", "video", "font", "shader", "model", "script"];
+const ART = new Set([...TYPES.image!, ...TYPES.audio!, ...TYPES.video!, ...TYPES.font!, ...TYPES.shader!]);
 /** Files never read as text when looking for names outside Godot's formats. */
 const BINARY = new Set([
   ...TYPES.image!,
   ...TYPES.audio!,
+  ...TYPES.video!,
   ...TYPES.font!,
   ...TYPES.model!,
   "scn",
@@ -146,7 +147,7 @@ function pathFilter(ctx: Ctx, list: string[] | undefined): (p: string) => boolea
   return (p) => tests.some((t) => t(p));
 }
 
-/** "art": images, audio, fonts, shaders and SpriteFrames; otherwise a godot_files type or an extension. */
+/** "art": images, audio, video, fonts, shaders and SpriteFrames; otherwise a godot_files type or an extension. */
 function matchesKind(index: ProjectIndex, file: string, type: string): boolean {
   if (type.toLowerCase() !== "art") return matchesType(file, type);
   if (ART.has(ext(file))) return true;
@@ -226,6 +227,7 @@ export interface UnusedArgs {
   ignore_referrers?: string[];
   transitive?: boolean;
   limit?: number;
+  offset?: number;
 }
 
 export function unused(ctx: Ctx, a: UnusedArgs): Record<string, unknown> {
@@ -251,10 +253,19 @@ export function unused(ctx: Ctx, a: UnusedArgs): Record<string, unknown> {
   const named = namedOutside(index, found);
   const candidates = found.filter((f) => !named.has(f));
   const limit = a.limit ?? 100;
+  const offset = a.offset ?? 0;
+  const end = offset + limit;
   return {
-    unused: candidates.slice(0, limit),
+    unused: candidates.slice(offset, end),
     total: candidates.length,
-    ...(named.size ? { named_elsewhere: Object.fromEntries([...named].slice(0, limit)) } : {}),
+    ...(end < candidates.length ? { next_offset: end } : {}),
+    ...(named.size
+      ? {
+          named_elsewhere: Object.fromEntries([...named].slice(offset, end)),
+          named_elsewhere_total: named.size,
+          ...(end < named.size ? { named_elsewhere_next_offset: end } : {}),
+        }
+      : {}),
     ...unread(index),
     note:
       'Paths built at runtime (load("res://level_%d.tscn" % n)) are not seen; check before deleting.' +

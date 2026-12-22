@@ -1,6 +1,6 @@
-# Builds the Linux and Windows downloads for a version tag (v1.2.3) from this source and publishes
+# Builds the Linux, Windows and macOS downloads for a version tag (v1.2.3) from this source and publishes
 # them as a GitHub release, with the version's CHANGELOG section as its notes. It runs only in the
-# public GodotMCP repository; releases are tested before they are published there.
+# public GodotMCP repository. Nothing is published unless every build passes.
 name: release
 
 on:
@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ runner.os }}
-          path: dist/godot-mcp-*-x64.*
+          path: dist/godot-mcp-*
           if-no-files-found: error
 
   publish:

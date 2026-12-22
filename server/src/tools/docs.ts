@@ -73,7 +73,7 @@ export default defineTool({
       },
     },
     manual: {
-      desc: "Search the bundled manual (4.6/4.7) with `text`, or read a page/section with `path` (from a hit).",
+      desc: "Search the bundled manual (4.6–4.8) with `text`, or read a page/section with `path` (from a hit).",
       params: {
         text: z.string().optional().describe("Search words"),
         path: z.string().optional().describe('Page or "page#section" from a search hit'),
@@ -92,17 +92,17 @@ export default defineTool({
     diff: {
       desc: "API differences between two engine versions: classes and members added, removed or changed.",
       params: {
-        from: z.string().optional().describe('Default "4.6"'),
-        to: z.string().optional().describe('Default "4.7"'),
+        from: z.string().optional().describe('Default "4.7"'),
+        to: z.string().optional().describe('Default "4.8"'),
         name: z.string().optional().describe("Only this class"),
         limit: z.number().int().min(1).max(200).optional().describe("Changed classes per page (default 30)"),
         offset: z.number().int().min(0).optional(),
       },
-      example: { from: "4.6", to: "4.7", name: "Node" },
+      example: { from: "4.7", to: "4.8", name: "Node" },
       run: async ({ from, to, name, limit, offset }, ctx) => {
         const bin = ctx.godotBin();
-        const a = await apiForVersion(from ?? "4.6", bin);
-        const b = await apiForVersion(to ?? "4.7", bin);
+        const a = await apiForVersion(from ?? "4.7", bin);
+        const b = await apiForVersion(to ?? "4.8", bin);
         const d = diffApis(a, b, name ? getClass(b.classes.has(name) ? b : a, name).name : undefined);
         const start = offset ?? 0;
         const size = limit ?? 30;

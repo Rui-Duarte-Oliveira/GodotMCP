@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { decodePng, diffImages, encodePng, fitImage } from "../game/capture_png.ts";
+import { capturePath, finishCapture } from "../project/storage.ts";
 import { runToEnd } from "../procs.ts";
 import { defineTool, type RawResult } from "./registry.ts";
 
@@ -51,16 +52,6 @@ const name = z
   .describe("Baseline name (file res://baselines/<name>.png)");
 const BASELINE_DIR = "res://baselines";
 
-let counter = 0;
-
-/** A fresh absolute path under .godot/mcp/out/ for generated output. */
-export function outPath(ctx: Ctx, stem: string, ext: string): string {
-  const dir = join(ctx.project.mcpDir, "out");
-  mkdirSync(dir, { recursive: true });
-  const stamp = new Date().toISOString().slice(11, 19).replaceAll(":", "");
-  return join(dir, `${stem}-${stamp}-${++counter}${ext}`);
-}
-
 /** Screenshot of a run as an inline image plus a short JSON line; the PNG stays on disk. */
 export async function screenshot(
   ctx: Ctx,
@@ -82,11 +73,11 @@ export async function screenshot(
   },
   stem = "shot",
 ): Promise<RawResult & { path: string; info: Record<string, unknown> }> {
-  const path = outPath(ctx, stem, ".png");
-  const jpeg = path.replace(/\.png$/, ".jpg");
   const { run: _r, max: _m, ...rest } = args;
   if (args.frame && (args.from || args.position))
     fail("Pass frame alone, or from or position: they all place the camera.");
+  const path = capturePath(ctx, stem, ".png");
+  const jpeg = path.replace(/\.png$/, ".jpg");
   const info = (await ctx.runs.call(args.run, "capture.screenshot", {
     path,
     jpeg,
@@ -116,6 +107,7 @@ export async function screenshot(
   const inline = existsSync(jpeg)
     ? { bytes: readFileSync(jpeg), mimeType: "image/jpeg" }
     : { bytes: readFileSync(path), mimeType: "image/png" };
+  finishCapture(path, existsSync(jpeg) ? [path, jpeg] : [path]);
   const result = imageResult(inline.bytes, inline.mimeType, { path, ...info });
   return { ...result, path, info };
 }
@@ -131,13 +123,14 @@ function imageResult(bytes: Buffer, mimeType: string, info: Record<string, unkno
 
 /** Native-resolution capture used for baselines, so the window size does not matter. */
 async function nativeCapture(ctx: Ctx, args: { run?: string; node?: string }): Promise<Buffer> {
-  const path = outPath(ctx, "capture", ".png");
+  const path = capturePath(ctx, "capture", ".png");
   await ctx.runs.call(args.run, "capture.screenshot", {
     path,
     max: 0,
     native: true,
     ...(args.node ? { node: args.node } : {}),
   });
+  finishCapture(path);
   return readFileSync(path);
 }
 
@@ -178,8 +171,9 @@ async function compare(
   };
   if (!diff.changed) return out;
   out.box = diff.box;
-  const diffPath = outPath(ctx, `diff-${args.name}`, ".png");
+  const diffPath = capturePath(ctx, `diff-${args.name}`, ".png");
   writeFileSync(diffPath, encodePng(diff.image));
+  finishCapture(diffPath);
   out.diff = diffPath;
   return imageResult(encodePng(fitImage(diff.image, args.max ?? 1280)), "image/png", out);
 }
@@ -191,12 +185,7 @@ async function movieMaker(
   const fps = args.fps ?? 30;
   const frames = Math.max(1, Math.round(args.seconds * fps));
   const format = args.format ?? "avi";
-  let target = outPath(ctx, "movie", ".avi");
-  if (format === "png") {
-    const dir = target.slice(0, -4);
-    mkdirSync(dir, { recursive: true });
-    target = join(dir, "frame.png");
-  }
+  const target = format === "png" ? capturePath(ctx, "frame", ".png") : capturePath(ctx, "movie", ".avi");
   const cli = [
     "--path",
     ctx.project.root,
@@ -212,12 +201,15 @@ async function movieMaker(
   const result = await runToEnd(ctx.godotBin(), cli, { timeoutMs: Math.max(60000, args.seconds * 30000) });
   if (format === "png") {
     const dir = join(target, "..");
-    const pngs = readdirSync(dir).filter((f) => f.endsWith(".png"));
+    const files = readdirSync(dir).filter((name) => /^frame\d*\.(png|wav)$/.test(name));
+    const pngs = files.filter((f) => f.endsWith(".png"));
     if (!pngs.length) fail(`Movie Maker wrote no frames; Godot said: ${tail(result.stderr || result.stdout)}`);
+    finishCapture(target, files);
     return { dir, frames: pngs.length, first: pngs.sort()[0] };
   }
   if (!existsSync(target) || statSync(target).size < 1000)
     fail(`Movie Maker wrote no video; Godot said: ${tail(result.stderr || result.stdout)}`);
+  finishCapture(target);
   return { path: target, frames, fps, bytes: statSync(target).size };
 }
 
@@ -236,7 +228,7 @@ export default defineTool({
     "Game screenshots (fitted, node rect, native-resolution tiles), frame sequences, live recording, Movie Maker movies, visual baseline compare.",
   actions: {
     screenshot: {
-      desc: "Screenshot of the running game as an inline JPEG (fitted to max) and a PNG under .godot/mcp/out/; `save` also writes the PNG into the project. from/position/frame shoot through a temporary camera (staged shots); frame fits a node in view; hide hides nodes for the shot.",
+      desc: "Screenshot of the running game as an inline JPEG (fitted to max) and a full-size cropped PNG under .godot/mcp/out/ (png gives dimensions when different); `save` also writes the PNG into the project. from/position/frame shoot through a temporary camera (staged shots); frame fits a node in view; hide hides nodes for the shot.",
       params: {
         run,
         node,
@@ -273,7 +265,7 @@ export default defineTool({
       desc: "Full native-resolution capture (e.g. 1920x3240 portrait) split into tiles saved as PNGs; returns their names and a fitted overview image.",
       params: { run, tile: z.number().optional().describe("Longest tile edge, default 1280"), max },
       run: async (args, ctx) => {
-        const prefix = outPath(ctx, "tiles", "");
+        const prefix = capturePath(ctx, "tiles", "");
         const info = (await ctx.runs.call(
           args.run,
           "capture.tiles",
@@ -285,10 +277,11 @@ export default defineTool({
           tiles: Array<{ path: string; rect: number[] }>;
           overview: string;
         };
+        finishCapture(prefix, [info.overview, ...info.tiles.map((t) => t.path)]);
         const text = {
           native: info.native,
           grid: info.grid,
-          dir: join(ctx.project.mcpDir, "out"),
+          dir: dirname(prefix),
           tiles: info.tiles.map((t) => ({ file: basename(t.path), rect: t.rect })),
         };
         return imageResult(readFileSync(info.overview), "image/png", text);
@@ -305,7 +298,7 @@ export default defineTool({
       },
       example: { count: 6, interval: 0.25 },
       run: async (args, ctx) => {
-        const prefix = outPath(ctx, "frames", "");
+        const prefix = capturePath(ctx, "frames", "");
         const interval = args.interval ?? 0.5;
         const { run: _r, count: _c, interval: _i, max: _m, ...stage } = args;
         const params = {
@@ -328,8 +321,9 @@ export default defineTool({
           grid: number[];
         };
         const { sheet, ...rest } = info;
+        finishCapture(prefix, [sheet, ...info.files]);
         return imageResult(readFileSync(sheet), "image/png", {
-          dir: join(ctx.project.mcpDir, "out"),
+          dir: dirname(prefix),
           ...rest,
           sheet: basename(sheet),
         });
@@ -345,13 +339,14 @@ export default defineTool({
       },
       example: { seconds: 3 },
       run: async (args, ctx) => {
-        const path = outPath(ctx, "record", ".avi");
+        const path = capturePath(ctx, "record", ".avi");
         const info = await ctx.runs.call(
           args.run,
           "capture.record",
           { path, seconds: args.seconds, fps: args.fps ?? 10, max: args.max ?? 640 },
           args.seconds * 1000 + 60000,
         );
+        finishCapture(path);
         return { path, ...(info as object) };
       },
     },

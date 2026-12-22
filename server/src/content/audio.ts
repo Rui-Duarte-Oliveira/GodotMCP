@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Ctx } from "../context.ts";
 import { getCfg, unquote } from "../project/cfg.ts";
+import { ProjectIndex } from "../project/refs.ts";
 import { ext, walk } from "../project/scan.ts";
 import { extResources, nodePath, parseSections, resourceId } from "../project/tscn.ts";
 
@@ -53,9 +54,10 @@ export function listPlayers(ctx: Ctx, scene?: string): Player[] {
 
 /** Bus names in the project's bus layout file (Master always exists). */
 export function busNames(ctx: Ctx): { layout: string; names: string[] } {
-  const layout =
+  let layout =
     unquote(getCfg(ctx.project.projectGodotText(), "audio", "buses/default_bus_layout")) ??
     "res://default_bus_layout.tres";
+  if (layout.startsWith("uid://")) layout = new ProjectIndex(ctx.project).resolve(layout) ?? layout;
   const names = ["Master"];
   const abs = ctx.project.abs(layout);
   if (existsSync(abs)) {

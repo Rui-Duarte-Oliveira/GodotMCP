@@ -86,20 +86,10 @@ func _exit_tree() -> void:
 	server = null
 
 
-## Godot's crash handler tells the tree, then prints the signal and backtrace. An editor the
-## developer started writes its output nowhere the server can read, so the crash is noted in a
-## file (editor.json "log"): the pid, then (Godot 4.5+) what the editor prints from here on.
+## The server finds the note through editor.json "log".
 func _notification(what: int) -> void:
-	if what != NOTIFICATION_CRASH or server == null:
-		return
-	var f := FileAccess.open(CRASH_FILE, FileAccess.WRITE)
-	if f == null:
-		return
-	f.store_line("pid %d" % OS.get_process_id())
-	f.close()
-	var log := Snippet.logger()
-	if log != null:
-		log.set("crash_file", ProjectSettings.globalize_path(CRASH_FILE))
+	if what == NOTIFICATION_CRASH and server != null:
+		Snippet.note_crash(CRASH_FILE)
 
 
 ## Every editor/*.gd module is a RefCounted with `var ctx` and `func methods() -> Dictionary`
@@ -150,6 +140,7 @@ func _write_info() -> void:
 			]
 		),
 		"project": ProjectSettings.globalize_path("res://"),
+		"addon_version": get_plugin_version(),
 		"headless": DisplayServer.get_name() == "headless",
 		"log": ProjectSettings.globalize_path(CRASH_FILE),
 	}

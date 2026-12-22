@@ -48,7 +48,7 @@ export default defineTool({
       run: async (a: Spot & { limit?: number }, ctx) => references(ctx, a, a.limit),
     },
     rename: {
-      desc: "Preview a rename in code, excluding strings and comments. Use apply:true to write the edits.",
+      desc: "Preview a rename in code and, for a method, in the scene connections that call it; strings and comments stay. Use apply:true to write the edits.",
       params: { ...spot, name: z.string().describe("new identifier"), apply: z.boolean().optional() },
       example: { path: "res://math_util.gd", line: 6, symbol: "add", name: "plus", apply: true },
       edits: true,

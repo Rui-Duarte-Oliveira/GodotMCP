@@ -20,13 +20,8 @@ const threshold = z
   .optional()
   .describe("Spike threshold in ms (default 2x the median frame, at least median + 8)");
 
-/** Snapshots per run id, by name. */
-function snapshots(ctx: Ctx, runId: string): Map<string, ObjectSnapshot> {
-  const all = (ctx.areas.perf ??= new Map<string, Map<string, ObjectSnapshot>>());
-  let mine = all.get(runId);
-  if (!mine) all.set(runId, (mine = new Map()));
-  return mine;
-}
+/** Limit the connection total without evicting a named baseline. */
+const MAX_SNAPSHOTS = 128;
 
 const code = z
   .string()
@@ -45,7 +40,7 @@ async function sample(
   runId: string | undefined,
   params: { seconds?: number; frames?: number; code?: string },
 ): Promise<Frames & { exec?: Record<string, unknown> }> {
-  const wait = (params.seconds ?? 0) * 1000 + (params.code !== undefined ? 90000 : 60000);
+  const wait = (params.seconds ?? 0) * 1000 + (params.frames ?? 0) * 100 + (params.code !== undefined ? 90000 : 60000);
   const f = (await ctx.runs.call(runId, "perf.frames", params, wait)) as Frames & {
     exec?: Record<string, unknown>;
     _error?: string;
@@ -107,7 +102,7 @@ export default defineTool({
       },
     },
     profile: {
-      desc: "Frame time over N frames (or seconds) split into process (scripts, nodes) and render (draw, pipeline compiles); games run from the editor also get the costliest script functions. code: a snippet run in the first frame.",
+      desc: "Wall time between frames, process and draw submission in ms. fps_1pct_low = 1000 / mean ms of slowest 1% rounded up (100+ frames). capped at 20,000 frames; games run from the editor also get the costliest script functions. code: a snippet run in the first frame.",
       params: {
         run,
         code,
@@ -138,38 +133,61 @@ export default defineTool({
           ...frameStats(f),
           ...execPart(f),
           ...(s
-            ? { functions: s.functions }
+            ? { functions: s.functions, ...(s.frames !== f.frame_ms.length ? { script_frames: s.frames } : {}) }
             : { note: "Script function costs need a game started from the editor (godot_run mode: editor)." }),
         };
       },
     },
     snapshot: {
-      desc: "Count objects now: totals, tree nodes and orphan nodes (4.6+) by class; stored under `name` for diff.",
-      params: { run, name: z.string().optional().describe('Default "s1", "s2", ...') },
+      desc: "Object counts and memory bytes (null if unavailable). Up to 128 snapshots per connection. Reuse a name to replace it or clear a run.",
+      params: { run, name: z.string().min(1).optional().describe('Default "s1", "s2", ...') },
       run: async ({ run: id, name }, ctx) => {
         const runId = ctx.runs.get(id).id;
-        const store = snapshots(ctx, runId);
-        const label = name ?? `s${store.size + 1}`;
         const snap = (await ctx.runs.call(runId, "perf.objects", {})) as ObjectSnapshot;
+        const all = (ctx.areas.perf ??= new Map<string, Map<string, ObjectSnapshot>>());
+        const store = all.get(runId) ?? new Map<string, ObjectSnapshot>();
+        let n = store.size + 1;
+        while (store.has(`s${n}`)) n++;
+        const label = name ?? `s${n}`;
+        const count = [...all.values()].reduce((sum, m) => sum + m.size, 0);
+        if (!store.has(label) && count >= MAX_SNAPSHOTS)
+          fail("Snapshot limit reached; reuse a name or clear a run with godot_perf clear.");
         store.set(label, snap);
+        all.set(runId, store);
         return {
           run: runId,
           name: label,
           totals: snap.totals,
+          memory_bytes: snap.memory_bytes,
           tree: top(snap.tree, 10),
           ...(snap.orphans ? { orphans: top(snap.orphans, 10) } : {}),
         };
       },
     },
+    orphans: {
+      desc: "Current examples of nodes outside the tree, including pooled nodes (debug runs on 4.6+).",
+      params: { run, limit: z.number().int().min(1).max(20).optional() },
+      run: async ({ run: id, limit }, ctx) => ctx.runs.call(id, "perf.orphans", { limit: limit ?? 5 }),
+    },
+    clear: {
+      desc: "Forget all saved performance snapshots for a run, including after exit.",
+      params: { run },
+      run: async ({ run: id }, ctx) => {
+        const run = ctx.runs.get(id).id;
+        const cleared = ctx.areas.perf?.get(run)?.size ?? 0;
+        ctx.areas.perf?.delete(run);
+        return { run, cleared };
+      },
+    },
     diff: {
-      desc: "What grew between snapshot `from` and `to` (default: a fresh one now): totals, classes, orphan nodes, leak suspects.",
+      desc: "What grew between snapshot `from` and `to` (default: a fresh one now): counts, signed memory_bytes and possible leaks. Pass run and both names after exit.",
       params: { run, from: z.string(), to: z.string().optional(), limit: z.number().int().min(1).max(200).optional() },
       example: { from: "before" },
       run: async ({ run: id, from, to, limit }, ctx) => {
         const runId = ctx.runs.get(id).id;
-        const store = snapshots(ctx, runId);
-        const a = store.get(from);
-        if (!a)
+        const store = ctx.areas.perf?.get(runId);
+        const a = store?.get(from);
+        if (!store || !a)
           fail(
             `No snapshot "${from}" for run ${runId}; take one with godot_perf {action: "snapshot", name: "${from}"}.`,
           );
@@ -190,15 +208,15 @@ export default defineTool({
       run: async ({ run: id, seconds: s, threshold_ms, limit, code: snippet, verbose }, ctx) => {
         checkSnippet(ctx, id, snippet);
         const f = await sample(ctx, id, { seconds: s ?? 5, code: snippet });
-        const { threshold_ms: used, spikes } = findSpikes(f, threshold_ms);
+        const { threshold_ms: used, spikes, stats } = findSpikes(f, threshold_ms);
         const worst = [...spikes]
           .sort((a, b) => b.frame_ms - a.frame_ms)
           .slice(0, limit ?? 20)
           .sort((a, b) => a.at_ms - b.at_ms);
-        const stats = frameStats(f);
         return {
           run: ctx.runs.get(id).id,
           frames: stats.frames,
+          ...(f.capped ? { capped: true } : {}),
           seconds: stats.seconds,
           frame_ms: stats.frame_ms,
           threshold_ms: used,

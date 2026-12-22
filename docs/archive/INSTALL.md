@@ -19,12 +19,13 @@ This folder holds:
 
 ## 2. Requirements
 
-Linux or Windows 10/11 (x64) and a standard (non-.NET) Godot 4.4 or newer; 4.7 is recommended.
+Linux or Windows 10/11 (x64), or macOS on Apple silicon (experimental), and a standard (non-.NET)
+Godot 4.4 or newer; 4.8 is recommended.
 Nothing else: no Node.js, no npm.
 
 ## 3. Put the program somewhere permanent
 
-Move this folder to a place it can stay, for example `~/.local/opt/godot-mcp/` on Linux or
+Move this folder to a place it can stay, for example `~/.local/opt/godot-mcp/` on Linux and macOS or
 `%LOCALAPPDATA%\Programs\godot-mcp\` on Windows. Below, `<godot-mcp>` is the program's full path
 there. Check it:
 
@@ -38,6 +39,12 @@ there. Check it:
 
 Windows may show "Windows protected your PC" the first time (the program is not code-signed):
 choose **More info → Run anyway**.
+
+If macOS refuses to open it (the program is not notarized by Apple), clear the download mark once:
+
+```bash
+xattr -dr com.apple.quarantine ~/.local/opt/godot-mcp
+```
 
 ## 4. Add it to a Godot project
 
@@ -69,7 +76,11 @@ claude mcp add godot -- "$env:LOCALAPPDATA\Programs\godot-mcp\godot-mcp.exe"
 [mcp_servers.godot]
 command = "/home/you/.local/opt/godot-mcp/godot-mcp"
 args = ["/path/to/your/project"]
+tool_timeout_sec = 600
 ```
+
+Codex gives up on a call after 60 seconds by default, and tests, exports and waits for a game to
+exit can take longer.
 
 On Windows: `command = 'C:\Users\you\AppData\Local\Programs\godot-mcp\godot-mcp.exe'` (single
 quotes keep the backslashes) and `args = ["C:/path/to/your/project"]`.
@@ -89,10 +100,11 @@ part of this download (get it from <https://godotengine.org/download>). The sure
 `godot-mcp.json` file in the project folder with Godot's full path, written with forward slashes:
 
 ```json
-{ "godot": "C:/Godot/Godot_v4.7.2-stable_win64.exe" }
+{ "godot": "C:/Godot/Godot_v4.8-stable_win64.exe" }
 ```
 
-On Windows either the `.exe` or its `_console.exe` works.
+On Windows either the `.exe` or its `_console.exe` works. On macOS, name `Godot.app`; it is found
+by itself in `/Applications`.
 
 ## 6. Teach the agent
 
@@ -127,9 +139,9 @@ An update is not a clean install. For each project that uses Godot MCP:
 
 1. Replace the program with the new one (on Windows, close your agents first).
 2. **The addon.** The program updates `addons/godot_mcp/` in the project itself the next time it
-   starts there, when the copy differs from its own (local changes included). The old copy is
+   starts there, when the copy differs from its own (local changes included) and is not newer. The old copy is
    kept in `.godot/mcp/addon-<old version>/`. Further backups get a numeric suffix starting at
-   `-2`. While the editor still runs the old copy, `godot_status` shows `addon.updated_from`.
+   `-2`. While the editor still runs the old copy, `addon` in `godot_status` says to restart it.
    `<godot-mcp> install <project>` updates the addon immediately and prints the backup path.
 3. **The skill** stays manual. Compare the installed `SKILL.md` and `gotchas.md` (or the section
    in `AGENTS.md`) with the new `agent-skill/` files. Keep your local changes and merge in the

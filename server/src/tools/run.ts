@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { startRun, stopRun, syncEditorRuns, waitRun } from "../game/launch.ts";
+import { ending } from "../game/runs.ts";
 import { defineTool } from "./registry.ts";
 
 export default defineTool({
@@ -16,11 +17,15 @@ export default defineTool({
         args: z
           .array(z.string())
           .optional()
-          .describe("Extra game arguments (after --), added to run_args from godot-mcp.json"),
+          .describe(
+            "Extra game arguments (after --), added to run_args from godot-mcp.json. Engine options such as --resolution have no effect here",
+          ),
         build: z
           .string()
           .optional()
-          .describe("Exported Linux binary or .pck to run instead of the project (process mode)"),
+          .describe(
+            "Exported binary (.exe on Windows, .app on macOS) or .pck to run instead of the project (process mode)",
+          ),
         background: z
           .boolean()
           .optional()
@@ -78,7 +83,7 @@ export default defineTool({
             mode: r.kind,
             ...(r.target ? { target: r.target } : {}),
             ...(r.child?.pid ? { pid: r.child.pid } : {}),
-            state: r.exitCode !== undefined ? `exited (${r.exitCode ?? "stopped"})` : r.ready ? "ready" : "starting",
+            state: r.exitCode !== undefined ? ending(r) : r.ready ? "ready" : "starting",
           })),
         };
       },

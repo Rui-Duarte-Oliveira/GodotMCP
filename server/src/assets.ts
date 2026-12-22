@@ -41,7 +41,7 @@ export function payloadRoot(): string {
     // Node's message ends with the failing temp path, which only repeats the folder named here.
     const reason = (error as Error).message.replace(/,\s*\w+\s+'.*$/s, "");
     fail(
-      `Could not unpack godot-mcp's files into ${target} (${reason}); free disk space or point XDG_CACHE_HOME (LOCALAPPDATA on Windows) at a writable folder.`,
+      `Could not unpack godot-mcp's files into ${target} (${reason}); free disk space or ${process.platform === "darwin" ? "make that folder writable" : "point XDG_CACHE_HOME (LOCALAPPDATA on Windows) at a writable folder"}.`,
     );
   }
   removeUnused(apps, basename(target));

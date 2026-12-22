@@ -23,6 +23,7 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
     },
   );
   const byName = new Map(tools.map((t) => [t.name, t]));
+  ctx.tools = new Set(byName.keys());
   const listed = tools.map((t) => ({ name: t.name, description: description(t), inputSchema: inputSchema(t) }));
 
   let announced = new Set<string>();
@@ -48,6 +49,8 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
           .catch(() => {});
       },
     };
+    // Even a refused one is often repeated with other arguments; its backup must still be there.
+    if (["revert", "restore"].includes(String(request.params.arguments?.action))) ctx.cleaned = true;
     let result: ReturnType<typeof toResult>;
     try {
       result = toResult(
@@ -60,6 +63,8 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
         result = errorResult(`Internal error in ${tool.name}: ${(error as Error).message}`);
       }
     }
+    const cleaned = result.isError ? undefined : ctx.autoCleanup();
+    if (cleaned) result.content.push({ type: "text", text: cleaned });
     for (const warning of scope.warnings) result.content.push({ type: "text", text: `Warning: ${warning}` });
     if (scope.usedEditor && ctx.editor.connected) {
       const ping = await ctx.editor.ping(500, true);

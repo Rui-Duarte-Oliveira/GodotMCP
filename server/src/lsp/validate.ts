@@ -59,7 +59,11 @@ export async function checkScripts(ctx: Ctx, paths: string[]): Promise<ScriptChe
         file: ctx.project.res(abs),
         line: d.range.start.line + 1,
         column: d.range.start.character + 1,
-        message: d.message,
+        // Since Godot 4.8 the warning name travels separately from the message.
+        message:
+          d.severity === 2 && typeof d.code === "string" && d.code && !d.message.startsWith("(")
+            ? `(${d.code}): ${d.message}`
+            : d.message,
         error: (d.severity ?? 1) === 1,
       });
     }
@@ -84,7 +88,7 @@ export function refreshFields(check: ScriptCheck): Record<string, unknown> {
 }
 
 /**
- * Drops warnings whose code (the language server writes "(CODE): message") is in `ignore`.
+ * Drops warnings whose code (formatted as "(CODE): message") is in `ignore`.
  * Errors stay: a warning the project raised to an error has no code and is not ignorable here.
  */
 export function ignoring(problems: Problem[], ignore: string[] = []): { problems: Problem[]; ignored: number } {
@@ -356,7 +360,8 @@ export function changes(ctx: Ctx, checked: string[], problems: Problem[]): Recor
 
 /**
  * Headless checker: loads each resource and compiles each shader, printing a marker before each.
- * Scenes are also checked for properties their nodes' scripts no longer declare.
+ * Scenes are also checked for properties their nodes' scripts no longer declare, and for connections
+ * to methods that do not exist.
  */
 const CHECKER = `extends SceneTree
 # Written by Godot MCP (godot_validate). Fully typed so strict warning settings accept it.
@@ -380,6 +385,7 @@ func _run() -> void:
 			printerr("ERROR: Failed to load ", path, ".")
 		elif res is PackedScene:
 			_check_stale(res as PackedScene)
+			_check_connections((res as PackedScene).get_state())
 	for item: Variant in shaders:
 		var path: String = str(item)
 		printerr("@@MCP ", path)
@@ -424,4 +430,52 @@ func _check_stale(scene: PackedScene) -> void:
 				"WARNING: node ", state.get_node_path(i), " sets ", prop, ", which ", owner_name,
 				" no longer declares; reset it with godot_node reset."
 			)
+
+
+## A connection to a method that is gone (renamed or removed since) loads without a word, and the
+## signal then does nothing but log an error.
+func _check_connections(state: SceneState) -> void:
+	for i: int in state.get_connection_count():
+		var method: StringName = state.get_connection_method(i)
+		var target: String = str(state.get_connection_target(i)).trim_prefix("./")
+		if _lacks_method(state, target, method):
+			printerr(
+				"ERROR: signal ", state.get_connection_signal(i), " of ", state.get_connection_source(i),
+				" is connected to ", target, ".", method,
+				"(), which does not exist; fix it with godot_signal disconnect and connect."
+			)
+
+
+## True when the node at path (in this scene or one it instances) surely has no such method.
+func _lacks_method(state: SceneState, path: String, method: StringName) -> bool:
+	var inner: PackedScene = null
+	var inner_path: String = ""
+	var longest: int = -1
+	for i: int in state.get_node_count():
+		var at: String = str(state.get_node_path(i)).trim_prefix("./")
+		if at == path:
+			for j: int in state.get_node_property_count(i):
+				if state.get_node_property_name(i, j) == &"script":
+					var value: Variant = state.get_node_property_value(i, j)
+					return value is GDScript and _script_lacks(value as GDScript, method)
+			if state.get_node_type(i) != &"":
+				return not ClassDB.class_has_method(state.get_node_type(i), method)
+		var depth: int = 0 if at == "." else at.length()
+		if (at == path or at == "." or path.begins_with(at + "/")) and depth > longest:
+			var instance: PackedScene = state.get_node_instance(i)
+			if instance != null:
+				longest = depth
+				inner = instance
+				inner_path = "." if at == path else path.trim_prefix(at + "/")
+	return inner != null and _lacks_method(inner.get_state(), inner_path, method)
+
+
+## A script that does not compile lists no methods; its own error says enough.
+func _script_lacks(script: GDScript, method: StringName) -> bool:
+	if not script.can_instantiate():
+		return false
+	for info: Dictionary in script.get_script_method_list():
+		if info.name == method:
+			return false
+	return not ClassDB.class_has_method(script.get_instance_base_type(), method)
 `;

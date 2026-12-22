@@ -2,7 +2,10 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rm
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { isSea } from "node:sea";
 import { payloadRoot } from "../assets.ts";
+import { versionAtLeast } from "../config.ts";
+import type { EditorInfo } from "../editor/client.ts";
 import { fail } from "../errors.ts";
+import { VERSION } from "../version.ts";
 import { getCfg, packedStrings, parsePackedStrings, setCfg } from "./cfg.ts";
 import { Project } from "./paths.ts";
 
@@ -73,6 +76,9 @@ function addonVersion(dir: string): string {
   return (existsSync(cfg) && /^version="([^"]*)"/m.exec(readFileSync(cfg, "utf8"))?.[1]) || "unknown";
 }
 
+/** Whether an addon version is newer than this server (a teammate already updated the project). */
+const isNewer = (version: string) => version !== VERSION && versionAtLeast(version, VERSION);
+
 /** A linked folder would make the backup another link to the files we are about to replace. */
 function localPath(project: Project, path: string): string {
   const abs = project.abs(path);
@@ -103,7 +109,7 @@ function backupAddon(project: Project, target: string, version: string): string 
 }
 
 /** Supply stable sidecars for new scripts. Existing projects may already refer to their own UIDs. */
-function syncAddon(project: Project): { from: string; backup: string } | undefined {
+function syncAddon(project: Project, keepNewer = false): { from: string; backup: string } | undefined {
   localPath(project, "addons");
   const target = localPath(project, `addons/${ADDON}`);
   // First: in the program this unpacks, which can fail, and the old copy must survive that.
@@ -119,6 +125,7 @@ function syncAddon(project: Project): { from: string; backup: string } | undefin
   }
   if (sameFiles(had, wanted)) return undefined;
   const old = addonVersion(target);
+  if (keepNewer && isNewer(old)) return undefined;
   const backup = backupAddon(project, target, old);
   for (const rel of had.keys()) if (!wanted.has(rel)) rmSync(join(target, rel), { force: true });
   for (const [rel, bytes] of wanted) {
@@ -135,38 +142,62 @@ function updateWords(from: string): string {
   return from === to ? `(${to}, whose files differed)` : `from ${from} to ${to}`;
 }
 
-let startUpdate: { from: string; editorPid?: number } | undefined;
+/** The editor that was open when updateAddon replaced the addon under it. */
+let outdatedEditor: number | undefined;
 
 /**
- * At server start: a project that has the addon gets the program's copy when its own differs (an
- * update of the program). A project without the addon is left alone; install adds it.
+ * When the server starts or opens a project: one that has the addon gets the program's copy when its
+ * own differs (an update of the program), unless that one is newer. A project without the addon is left
+ * alone; install adds it.
  */
-export function updateAddonAtStart(projectRoot: string, editorPid: number | undefined): void {
-  if (!existsSync(join(projectRoot, "addons", ADDON, "plugin.cfg"))) return;
+export function updateAddon(
+  projectRoot: string,
+  editorPid: number | undefined,
+): { updated_from: string; backup: string } | undefined {
+  if (!existsSync(join(projectRoot, "addons", ADDON, "plugin.cfg"))) return undefined;
   try {
-    const update = syncAddon(new Project(projectRoot));
-    if (!update) return;
+    const update = syncAddon(new Project(projectRoot), true);
+    if (!update) return undefined;
     const { from, backup } = update;
-    startUpdate = { from, ...(editorPid ? { editorPid } : {}) };
+    outdatedEditor = editorPid;
     process.stderr.write(
       `godot-mcp: updated res://addons/${ADDON} ${updateWords(from)}; the old copy is in ${backup}.\n`,
     );
+    return { updated_from: from, backup };
   } catch (error) {
     process.stderr.write(`godot-mcp: could not update res://addons/${ADDON}: ${(error as Error).message}\n`);
+    return undefined;
   }
 }
 
-/** The start-up update, while the editor that was running then still has the old copy loaded. */
-export function addonUpdateNote(editorPid: number | undefined): Record<string, string> | undefined {
-  if (!startUpdate?.editorPid || startUpdate.editorPid !== editorPid) return undefined;
-  return { updated_from: startUpdate.from, hint: "restart the editor to load it" };
+/** What to do when this server, the project's addon and the one its open editor loaded differ in version. */
+export function addonNote(
+  projectRoot: string,
+  editor: EditorInfo | undefined,
+): { version?: string; loaded?: string; hint: string } | undefined {
+  const version = addonVersion(join(projectRoot, "addons", ADDON));
+  if (version !== VERSION) {
+    const hint = isNewer(version)
+      ? "The project's addon is newer than this server; update the godot-mcp program, then reconnect the MCP server."
+      : "The project's addon is older than this server; reconnect the MCP server or run `godot-mcp install <project>`, then restart the editor.";
+    return { version, hint };
+  }
+  if (!editor || (editor.addon_version === version && editor.pid !== outdatedEditor)) return undefined;
+  return {
+    loaded: editor.addon_version ?? "an older version",
+    hint: 'The open editor still runs the addon it loaded before an update; call godot_editor {action: "restart"}.',
+  };
 }
 
 /**
  * Copies the addon into the project (replacing an older copy, backed up when it differed) and
- * enables the editor plugin and the runtime autoload in project.godot. Returns what was done.
+ * enables the editor plugin and the runtime autoload in project.godot. `keepNewer` leaves the files
+ * of an addon newer than this server alone. Returns what was done.
  */
-export function installAddon(projectRoot: string): {
+export function installAddon(
+  projectRoot: string,
+  keepNewer = false,
+): {
   copied: string;
   enabled: boolean;
   updated_from?: string;
@@ -174,7 +205,7 @@ export function installAddon(projectRoot: string): {
 } {
   const project = new Project(projectRoot);
   const file = localPath(project, "project.godot");
-  const update = syncAddon(project);
+  const update = syncAddon(project, keepNewer);
   let text = readFileSync(file, "utf8");
   const before = text;
   const plugins = parsePackedStrings(getCfg(text, "editor_plugins", "enabled"));

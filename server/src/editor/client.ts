@@ -14,6 +14,8 @@ export interface EditorInfo {
   godot_version: string;
   project: string;
   headless?: boolean;
+  /** Version of the addon the editor loaded; older addons do not say. */
+  addon_version?: string;
   /** File the addon writes when Godot's crash handler runs (plugin.gd). */
   log?: string;
 }
@@ -41,7 +43,7 @@ type Pending = {
   method: string;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
 };
 
 const DEFAULT_TIMEOUT_MS = 60000;
@@ -59,7 +61,7 @@ export class EditorClient {
   /** Called for `{event, data}` messages pushed by the editor. */
   onEvent: (event: string, data: Record<string, unknown>) => void = () => {};
   /** Called once per new connection, before the first request is sent. */
-  onConnect: () => void = () => {};
+  onConnect: (paused: boolean) => void = () => {};
   /** Called when the current connection closes, including on an explicit close. */
   onDisconnect: () => void = () => {};
   /** Called before every request (session activity). */
@@ -106,6 +108,11 @@ export class EditorClient {
 
   get logFile(): string {
     return join(this.project().mcpDir, "editor.log");
+  }
+
+  /** Where a game this editor started notes its crash (runtime.gd). */
+  get gameCrashFile(): string {
+    return join(this.project().mcpDir, "game-crash.log");
   }
 
   /** One line about the last editor exit, for messages. */
@@ -165,11 +172,12 @@ export class EditorClient {
     });
     this.ws = ws;
     this.info = info;
-    await this.send("hello", { token: info.token, agent: this.agentName(), pid: process.pid }, 10000);
-    this.onConnect();
+    const hello = { token: info.token, agent: this.agentName(), pid: process.pid };
+    const { paused } = (await this.send("hello", hello, 10000)) as { paused?: boolean };
+    this.onConnect(paused === true);
   }
 
-  /** Calls an editor method. Connects first if needed. */
+  /** Calls an editor method. Connects first if needed. With `Infinity` only a closed connection ends the wait. */
   async call<T = unknown>(
     method: string,
     params: Record<string, unknown> = {},
@@ -235,7 +243,7 @@ export class EditorClient {
     if (!ws) return Promise.reject(new ToolError("Not connected to the editor; retry the call."));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const giveUp = () => {
         this.pending.delete(id);
         if (quiet) {
           reject(new ToolError(`The editor did not answer ${method}.`));
@@ -244,7 +252,8 @@ export class EditorClient {
         // Requests run one at a time in the editor; a stuck one would block every later call.
         this.notify("request.cancel", { id });
         void this.timeoutText(method, timeoutMs).then((text) => reject(new ToolError(text)));
-      }, timeoutMs);
+      };
+      const timer = timeoutMs === Infinity ? undefined : setTimeout(giveUp, timeoutMs);
       this.pending.set(id, { method, resolve, reject, timer });
       ws.send(JSON.stringify({ id, method, params }));
     });

@@ -1,8 +1,10 @@
-import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { EditorClient } from "../editor/client.ts";
+import { crashNote, lastErrors } from "../editor/exits.ts";
 import { fail, ToolError } from "../errors.ts";
 import { stripAnsi } from "../godot-text.ts";
+import type { spawnTracked } from "../procs.ts";
 import { RuntimeHub } from "./hub.ts";
 
 export interface Run {
@@ -11,12 +13,16 @@ export interface Run {
   /** "editor": started by the editor (F5 or godot_run from the editor), talks through the debugger.
    *  "process": spawned by this server, talks through the RuntimeHub. */
   kind: "editor" | "process";
-  child?: ChildProcess;
+  child?: ReturnType<typeof spawnTracked>;
   background?: boolean;
   /** Editor debugger session id of an editor run. */
   debugSession?: number;
+  /** Process id of an editor run, once its runtime helper said hello. */
+  pid?: number;
   startedAt: number;
   exitCode?: number | null;
+  /** The signal or exception that ended the game, if it crashed. */
+  crash?: string;
   /** Captured output with a running line number for since-cursors: stdout/stderr of process runs,
    *  "game" for entries the runtime forwarded (editor runs). Errors carry their script stack. */
   lines: LogLine[];
@@ -36,6 +42,11 @@ export interface LogLine {
   stack?: string[];
   /** Milliseconds since the run started. */
   t?: number;
+}
+
+/** How a run ended: "exited (3)", "exited (stopped)" or "crashed (SIGILL)". */
+export function ending(run: Run): string {
+  return run.crash ? `crashed (${run.crash})` : `exited (${run.exitCode ?? "stopped"})`;
 }
 
 /** Most lines kept per run; older ones are dropped (cursors stay valid, they just skip ahead). */
@@ -117,13 +128,13 @@ export class Runs {
     if (kind === "started") run ??= this.addEditorRun(session);
     if (!run) return;
     const payload = (data.data ?? {}) as Record<string, unknown>;
-    if (kind === "hello") run.ready = true;
-    else if (kind === "log") this.addEntries(run, payload.entries);
+    if (kind === "hello") {
+      run.ready = true;
+      run.pid = Number(payload.pid);
+    } else if (kind === "log") this.addEntries(run, payload.entries);
     else if (kind === "input.hold_finished") this.inputFinished(run, payload);
     else if (kind === "stopped") {
-      run.exitCode = null;
-      run.ready = false;
-      run.endedAt = Date.now();
+      this.endEditorRun(run);
       this.interruptInput(
         (waiting) => waiting === run,
         "The game stopped during the input hold; start it again to retry.",
@@ -219,6 +230,14 @@ export class Runs {
     return this.add({ ...run, ...more });
   }
 
+  /** Marks an editor run whose game is gone: stopped, closed or crashed. */
+  endEditorRun(run: Run): void {
+    run.exitCode = null;
+    run.ready = false;
+    run.endedAt = Date.now();
+    run.crash = crashNote(this.editor.gameCrashFile, run.pid)?.detail;
+  }
+
   running(): Run[] {
     return [...this.all.values()].filter((r) => r.exitCode === undefined);
   }
@@ -248,12 +267,31 @@ export class Runs {
     timeoutMs = 60000,
   ): Promise<unknown> {
     const run = this.get(id);
-    if (run.exitCode !== undefined) fail(`Run ${run.id} has exited (code ${run.exitCode}); start it again.`);
-    if (run.kind === "process") return this.hub.call(run.id, method, params, timeoutMs);
-    return this.editor.call(
-      "game.call",
-      { session: run.debugSession ?? -1, method, params, timeout_ms: timeoutMs },
-      timeoutMs + 5000,
-    );
+    if (run.exitCode !== undefined) fail(`Run ${run.id} has ${ending(run)}; start it again.`);
+    const spawned = run.kind === "process";
+    if (spawned && !this.hub.connected(run.id)) fail(`Run ${run.id} is not connected; it may have exited.`);
+    try {
+      if (spawned) return await this.hub.call(run.id, method, params, timeoutMs);
+      return await this.editor.call(
+        "game.call",
+        { session: run.debugSession ?? -1, method, params, timeout_ms: timeoutMs },
+        timeoutMs + 5000,
+      );
+    } catch (error) {
+      const crash = await this.crashOf(run);
+      if (!crash) throw error;
+      const log = spawned ? `godot_logs {run: "${run.id}"}` : ".godot/mcp/game-crash.log";
+      const tail = crash.output && ` Its last output (more in ${log}): ${crash.output}`;
+      fail(`The game crashed (${crash.detail}) while handling ${method}; start it again with godot_run.${tail}`);
+    }
+  }
+
+  /** What a crash left behind when `run` did not answer a call; undefined if it did not crash. */
+  private async crashOf(run: Run): Promise<{ detail: string; output: string } | undefined> {
+    if (run.kind === "editor") return crashNote(this.editor.gameCrashFile, run.pid);
+    if (this.hub.connected(run.id)) return undefined;
+    // The connection closes before the exit status and the last output arrive.
+    await Promise.race([run.child!.outputDone, sleep(5000, undefined, { ref: false })]);
+    return run.crash ? { detail: run.crash, output: lastErrors(run.lines.map((l) => l.text)) } : undefined;
   }
 }

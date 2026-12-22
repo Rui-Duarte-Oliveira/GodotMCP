@@ -19,6 +19,9 @@ const NOISE := [
 	"instance_buffer_pos.has(p_instance)",
 	"Cannot save GDScript file '" + SNIPPET_DIR,
 ]
+## A comment, or a string in single, double or tripled quotes. A backslash keeps the next quote from
+## ending the string, also in raw strings.
+const COMMENT_OR_STRING := r"""(?s)#[^\n]*|("{3}|'{3}|"|')(?:\\.|(?!\1)[^\\])*+\1"""
 const GAME_TYPES := {"tree": "SceneTree", "scene": "Node", "root": "Window"}
 
 ## Logger source, compiled at run time because the Logger class only exists on Godot 4.5+ and
@@ -30,7 +33,7 @@ const LOGGER_SOURCE := (
 var mutex := Mutex.new()
 var entries: Array = []
 var seq := 0
-## Set once Godot's crash handler runs in the editor (plugin.gd): later lines are appended there.
+## Set once Godot's crash handler runs (note_crash): later lines are appended there.
 var crash_file := ""
 
 
@@ -117,6 +120,20 @@ static func logger() -> Object:
 	_logger = script.new()
 	OS.call("add_logger", _logger)
 	return _logger
+
+
+## Godot's crash handler tells the tree, then prints the signal and backtrace. When the server cannot
+## read this process's output, the crash is noted in `path` instead: the pid, then (Godot 4.5+) what
+## is printed from here on.
+static func note_crash(path: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_line("pid %d" % OS.get_process_id())
+	f.close()
+	var log := logger()
+	if log != null:
+		log.set("crash_file", ProjectSettings.globalize_path(path))
 
 
 static func release_logger() -> void:
@@ -254,9 +271,9 @@ static func _execute(
 	return result
 
 
-## Error and warning lines from log entries, with their script location (snippet lines mapped
-## back through `compiled`). Entries with no script on the stack come from the engine's own work
-## (rendering, the editor) and are left out.
+## Error and warning lines from log entries, with their script location and the line of the snippet
+## that called it (mapped back through `compiled`). Entries with no script on the stack come from the
+## engine's own work (rendering, the editor) and are left out.
 static func _errors(entries: Array, compiled: Dictionary = {}) -> Array:
 	var out: Array = []
 	for entry: Dictionary in entries:
@@ -266,25 +283,28 @@ static func _errors(entries: Array, compiled: Dictionary = {}) -> Array:
 		if NOISE.any(func(n: String) -> bool: return text.contains(n)):
 			continue
 		var frames: Array = entry.get("frames", [])
-		var file := ""
-		var line := 0
-		if not frames.is_empty():
-			file = str(frames[0][0])
-			line = int(frames[0][1])
-		elif (
-			str(entry.file).begins_with("res://")
-			or (str(entry.file).is_empty() and entry.kind == "script")
-		):
-			file = str(entry.file)
-			line = int(entry.line)
-		else:
-			continue
+		if frames.is_empty():
+			if not (
+				str(entry.file).begins_with("res://")
+				or (str(entry.file).is_empty() and entry.kind == "script")
+			):
+				continue
+			frames = [[entry.file, entry.line]]
+		var file := str(frames[0][0])
 		if file.is_empty() or file.begins_with("gdscript://"):
 			file = "<GDScript>"
-		var at := "%s:%d" % [file, line]
-		if not compiled.is_empty() and file == str(compiled.path):
-			line = _source_line(compiled, line)
-			at = "%s:%d" % [compiled.file, line] if compiled.has("file") else "line %d" % line
+		var at := "%s:%d" % [file, int(frames[0][1])]
+		for i in frames.size():
+			if str(frames[i][0]) != compiled.get("path"):
+				continue
+			var line := _source_line(compiled, int(frames[i][1]))
+			var own := (
+				"%s:%d" % [compiled.file, line]
+				if compiled.has("file")
+				else "snippet line %d" % line
+			)
+			at = own.trim_prefix("snippet ") if i == 0 else "%s, called from %s" % [at, own]
+			break
 		out.append(("WARNING: %s (%s)" if entry.kind == "warning" else "%s (%s)") % [text, at])
 	return out
 
@@ -308,10 +328,24 @@ static func sources(code: String, types: Dictionary) -> Array:
 	return out
 
 
+## Lines of `code` (from 0) that start inside a string: data, whose exact text must be kept.
+static func _string_lines(code: String) -> Dictionary:
+	var out := {}
+	for found in RegEx.create_from_string(COMMENT_OR_STRING).search_all(code):
+		for i in found.get_string().count("\n"):
+			out[code.left(found.get_start()).count("\n") + i + 1] = true
+	return out
+
+
 ## The snippet as run() bodies to try: a one-line expression first as `return <it>`.
 static func _bodies(code: String) -> PackedStringArray:
-	var body := code.dedent().strip_edges(false, true)
-	if body.split("\n").size() == 1 and not body.strip_edges().begins_with("return"):
+	var data := _string_lines(code)
+	var given := code.split("\n")
+	var lines := code.dedent().split("\n")
+	for i: int in data:
+		lines[i] = given[i]
+	var body := "\n".join(lines).strip_edges(false, true)
+	if body.count("\n") == data.size() and not body.strip_edges().begins_with("return"):
 		return PackedStringArray(["return " + body.strip_edges(), body])
 	return PackedStringArray([body])
 
@@ -351,7 +385,6 @@ static func _compile_snippet(body: String, types: Dictionary, log: Object) -> Di
 ## Splits top-level `func` blocks off the snippet and builds the script source, mapping each
 ## generated line back to the snippet line it came from (0: generated).
 static func _build(body: String, types: Dictionary) -> Dictionary:
-	var indent := "    " if body.begins_with(" ") or body.contains("\n ") else "\t"
 	var header := "@tool\nextends RefCounted\n%s\n\n" % _warnings_ignored()
 	for key: String in types:
 		header += "var %s: %s\n" % [key, types[key]]
@@ -363,15 +396,20 @@ static func _build(body: String, types: Dictionary) -> Dictionary:
 	var main: Array = []
 	var funcs: Array = []
 	var in_func := false
+	var indent := "\t"
+	var data := _string_lines(body)
 	var snippet_lines := body.split("\n")
 	for i in snippet_lines.size():
 		var line := snippet_lines[i]
 		var top := (
-			not line.is_empty()
+			not data.has(i)
+			and not line.is_empty()
 			and not line.begins_with(" ")
 			and not line.begins_with("\t")
 			and not line.begins_with("#")
 		)
+		if line.begins_with(" ") and not data.has(i):
+			indent = "    "
 		if top:
 			in_func = line.begins_with("func ") or line.begins_with("static func ")
 		(funcs if in_func else main).append([i + 1, line])
@@ -383,7 +421,7 @@ static func _build(body: String, types: Dictionary) -> Dictionary:
 	):
 		main.append([0, "pass"])
 	for item: Array in main:
-		lines.append(indent + str(item[1]))
+		lines.append(str(item[1]) if data.has(int(item[0]) - 1) else indent + str(item[1]))
 		map.append(int(item[0]))
 	if not funcs.is_empty():
 		lines.append("")

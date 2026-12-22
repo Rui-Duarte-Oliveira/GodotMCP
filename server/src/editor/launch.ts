@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -5,7 +6,7 @@ import { saveFiles, savingScenes } from "./saving.ts";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { projectFiles } from "../lsp/walk.ts";
-import { freePort, runToEnd, spawnTracked, untrack } from "../procs.ts";
+import { freePort, runToEnd, type RunResult, spawnTracked, stopChild, untrack } from "../procs.ts";
 import { addonInstalled, installAddon } from "../project/install.ts";
 import { TYPES } from "../project/scan.ts";
 import { alive, logTail, recordExit } from "./exits.ts";
@@ -26,6 +27,30 @@ export function pendingImports(root: string): string[] {
     if (!existsSync(meta) || statSync(meta).mtimeMs + 1000 < statSync(abs).mtimeMs) out.push(abs);
   }
   return out;
+}
+
+/** Only a guard against a hang: a big project can import for many minutes, and a killed import starts over. */
+export const IMPORT_LIMIT_MS = 3600000;
+
+/** The headless import at work. They take turns in the edit queue, so there is one at most. */
+let importing: ChildProcess | undefined;
+
+/** Runs a headless Godot that imports the project's assets; stopEditor with `force` ends it. */
+export async function headlessImport(ctx: Ctx, args: string[] = []): Promise<RunResult> {
+  const { root } = ctx.project;
+  try {
+    const run = await runToEnd(ctx.godotBin(), ["--headless", ...args, "--import", "--path", root], {
+      cwd: root,
+      env: { ...process.env, GODOT_MCP_WORKER: "1" },
+      timeoutMs: IMPORT_LIMIT_MS,
+      onSpawn: (child) => (importing = child),
+    });
+    if (importing?.killed && !run.timedOut)
+      fail("godot_editor stop ended the import; check the assets it was importing, then retry.");
+    return run;
+  } finally {
+    importing = undefined;
+  }
 }
 
 export interface StartResult {
@@ -58,21 +83,18 @@ export async function startEditor(
   }
   const out: StartResult = { pid: 0, started: true };
   if (!addonInstalled(project.root)) {
-    installAddon(project.root);
+    installAddon(project.root, true);
+    ctx.files.seen([project.abs("res://project.godot")]);
     out.installed = true;
   }
   // An editor that imports at startup can sit unresponsive for minutes (or hang on a bad asset)
   // before the plugin is up; a headless import first keeps that out of the visible session.
   const pending = pendingImports(project.root);
   if (pending.length) {
-    const run = await runToEnd(ctx.godotBin(), ["--headless", "--editor", "--import", "--path", project.root], {
-      cwd: project.root,
-      env: { ...process.env, GODOT_MCP_WORKER: "1" },
-      timeoutMs: 600000,
-    });
+    const run = await headlessImport(ctx, ["--editor"]);
     if (run.timedOut)
       fail(
-        `Importing ${pending.length} new assets did not finish within 10 minutes (first: ${project.res(pending[0]!)}); check that file in Godot.`,
+        `Importing ${pending.length} new assets did not finish within an hour (first: ${project.res(pending[0]!)}); check that file in Godot.`,
       );
     out.imported = pending.length;
   }
@@ -138,11 +160,16 @@ export interface StopOptions {
  * Closes the project's editor the way its window's close button does. Unsaved scenes are refused
  * unless saved or discarded. `force` kills an editor that does not answer or does not quit; with
  * `save`, one that answers is not killed over a failed save, which would lose the unsaved edits.
+ * While a headless import runs, `force` ends that instead and leaves any editor alone.
  */
 export async function stopEditor(
   ctx: Ctx,
   opts: StopOptions,
 ): Promise<{ stopped: boolean; pid?: number; saved?: string[]; killed?: boolean; note?: string; headless?: boolean }> {
+  if (opts.force && importing) {
+    await stopChild(importing);
+    return { stopped: true, note: "This ended the headless import; no editor was closed." };
+  }
   const info = ctx.editor.readInfo();
   if (!info) return { stopped: false };
   let saved: string[] = [];

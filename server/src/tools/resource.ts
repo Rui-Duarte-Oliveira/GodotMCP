@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { capturePath, finishCapture } from "../project/storage.ts";
 import { z } from "zod";
 import { editorEdit, saveFiles } from "../editor/saving.ts";
 import { resourceScript } from "../content/scaffold.ts";
@@ -21,7 +22,7 @@ const target = {
 const values = z
   .record(z.string(), z.unknown())
   .describe(
-    '{property: value}; {"type": "StyleBoxFlat", …} or "StyleBoxFlat.new()" makes a sub-resource; with property naming an empty slot, values with "type" create the resource there',
+    '{property: value}; {"type": "StyleBoxFlat", …} or "StyleBoxFlat.new()" makes a sub-resource; with property naming an empty slot, values with "type" create the resource there; keys of a typed dictionary are read as its key type, e.g. "1" or "preload(\\"res://a.tres\\")"',
   );
 
 /** Saves through the editor with the session backup and change check of every write. */
@@ -84,10 +85,13 @@ export default defineTool({
       desc: "Render a texture, mesh, material or scene as a PNG in the editor. Meshes, materials and scenes require a visible editor.",
       params: { path, max_size: z.number().int().min(64).max(2048).optional() },
       run: async (a, ctx) => {
+        const output = capturePath(ctx, "resource", ".png");
         const shot = await ctx.editor.call<{ path: string; width: number; height: number }>("resource.preview", {
           ...a,
+          output: ctx.project.res(output),
           path: ctx.project.normalize(a.path),
         });
+        if (existsSync(output)) finishCapture(output);
         return {
           content: [
             { type: "image", mimeType: "image/png", data: readFileSync(ctx.project.abs(shot.path)).toString("base64") },
@@ -128,7 +132,7 @@ export default defineTool({
         ctx.editor.running ? editorEdit(ctx, "resource.create", args) : createHeadless(ctx, args),
     },
     edit: {
-      desc: 'Set properties live in the editor (one undo step). save: true saves after the edit or after all ops succeed. For an existing Curve2D point use values: {"point_0/position":"Vector2(12, 24)"}.',
+      desc: 'Set properties live in one undo step. Checks the script and inherited exports first. Save unsaved script edits before retrying. save: true saves after the edit or after all ops succeed. For an existing Curve2D point use values: {"point_0/position":"Vector2(12, 24)"}.',
       params: { ...target, values, save: z.boolean().optional().describe("save the edited file afterwards") },
       example: { path: "res://resources/sword.tres", values: { price: 40, tint: "Color(1, 0, 0, 1)" }, save: true },
       editor: "resource.edit",

@@ -4,7 +4,7 @@ import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { getCfg, packedStrings, parseCfg, parsePackedStrings, sectionKeys, setCfg } from "./cfg.ts";
 import { actionLiteral, eventLiteral, eventText, parseAction } from "./inputs.ts";
-import { ADDON, addonSource, AUTOLOAD_NAME, AUTOLOAD_PATH, installAddon, PLUGIN_CFG } from "./install.ts";
+import { ADDON, addonSource, AUTOLOAD_NAME, AUTOLOAD_PATH, installAddon, PLUGIN_CFG, updateAddon } from "./install.ts";
 import { fromLiteral, godotString, toLiteral, unquoteGodot } from "./literal.ts";
 import { outline } from "./gdscript.ts";
 import { newUid, ProjectIndex } from "./refs.ts";
@@ -518,5 +518,11 @@ export async function createProject(
 
 export async function openProject(ctx: Ctx, dir: string): Promise<Record<string, unknown>> {
   const project = await ctx.openProject(dir);
-  return { project: project.root, name: project.name, editor: Boolean(ctx.editor.readInfo()) };
+  const addon = updateAddon(project.root, ctx.editor.readInfo()?.pid);
+  return {
+    project: project.root,
+    name: project.name,
+    editor: Boolean(ctx.editor.readInfo()),
+    ...(addon ? { addon } : {}),
+  };
 }

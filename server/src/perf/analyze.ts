@@ -1,6 +1,7 @@
 /** Pure analysis of per-frame samples and object snapshots taken by the runtime's perf handler. */
 
 export interface Frames {
+  capped?: boolean;
   frame_ms: number[];
   /** From the start of the process step to the draw: scripts and node processing. */
   process_ms: number[];
@@ -22,13 +23,20 @@ function percentile(sorted: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]!;
 }
 
-export function frameStats(f: Frames): Record<string, unknown> {
-  const sorted = [...f.frame_ms].sort((a, b) => a - b);
+function sortedTimes(f: Frames) {
+  return [...f.frame_ms].sort((a, b) => a - b);
+}
+
+export function frameStats(f: Frames, sorted = sortedTimes(f)): Record<string, unknown> {
   const sum = (a: number[]) => a.reduce((s, x) => s + x, 0);
   const avg = (a: number[]) => (a.length ? sum(a) / a.length : 0);
   const total = sum(f.frame_ms);
+  const slow = Math.ceil(sorted.length / 100);
+  const slowMean = sorted.length >= 100 ? avg(sorted.slice(-slow)) : 0;
   return {
     frames: f.frame_ms.length,
+    ...(f.capped ? { capped: true } : {}),
+    ...(slowMean > 0 ? { fps_1pct_low: r2(1000 / slowMean), slow_frames: slow } : {}),
     seconds: r2(total / 1000),
     fps: total > 0 ? r2((f.frame_ms.length * 1000) / total) : 0,
     frame_ms: {
@@ -62,14 +70,9 @@ export interface Spike {
 }
 
 /** Frames slower than the threshold (default: twice the median frame, at least median + 8 ms). */
-export function findSpikes(
-  f: Frames,
-  thresholdMs?: number,
-): { threshold_ms: number; spikes: Spike[]; frames: number[] } {
-  const median = percentile(
-    [...f.frame_ms].sort((a, b) => a - b),
-    50,
-  );
+export function findSpikes(f: Frames, thresholdMs?: number) {
+  const sorted = sortedTimes(f);
+  const median = percentile(sorted, 50);
   const threshold = thresholdMs ?? r2(Math.max(median * 2, median + 8));
   const deltas = compileDeltas(f);
   const spikes: Spike[] = [];
@@ -87,13 +90,12 @@ export function findSpikes(
       ...(deltas[i] ? { compiles: deltas[i] } : {}),
     });
   });
-  return { threshold_ms: threshold, spikes, frames };
+  return { threshold_ms: threshold, spikes, frames, deltas, stats: frameStats(f, sorted) };
 }
 
 /** Spikes that coincide with pipeline compilations (this frame or the one before). */
 export function stutterReport(f: Frames, thresholdMs?: number): Record<string, unknown> {
-  const deltas = compileDeltas(f);
-  const { threshold_ms, spikes, frames } = findSpikes(f, thresholdMs);
+  const { threshold_ms, spikes, frames, deltas, stats } = findSpikes(f, thresholdMs);
   const total = deltas.reduce((s, d) => s + d, 0);
   const stutters = spikes
     .map((s, k) => ({ ...s, compiles: (deltas[frames[k]!] ?? 0) + (deltas[frames[k]! - 1] ?? 0) }))
@@ -108,7 +110,7 @@ export function stutterReport(f: Frames, thresholdMs?: number): Record<string, u
   else
     verdict = `${stutters.length} of ${spikes.length} spikes coincide with pipeline compilations (${total} compilations in ${compileFrames} frames).`;
   return {
-    ...frameStats(f),
+    ...stats,
     renderer: f.renderer,
     threshold_ms,
     spikes: spikes.length,
@@ -121,6 +123,7 @@ export function stutterReport(f: Frames, thresholdMs?: number): Record<string, u
 
 export interface ObjectSnapshot {
   totals: Record<string, number>;
+  memory_bytes?: Record<string, number | null>;
   tree: Record<string, number>;
   orphans?: Record<string, number>;
 }
@@ -151,13 +154,20 @@ export function diffSnapshots(a: ObjectSnapshot, b: ObjectSnapshot, limit = 20):
   const totals = countDiff(a.totals, b.totals);
   const tree = countDiff(a.tree, b.tree);
   const orphans = a.orphans && b.orphans ? countDiff(a.orphans, b.orphans) : undefined;
-  const nonNode = (totals.objects ?? 0) - (totals.nodes ?? 0);
+  const complete = ["objects", "nodes", "orphan_nodes"].every((k) => k in a.totals && k in b.totals);
+  const nonNode = (totals.objects ?? 0) - (totals.nodes ?? 0) - (totals.orphan_nodes ?? 0);
+  const memory: Record<string, number | null> = {};
+  for (const key of new Set([...Object.keys(a.memory_bytes ?? {}), ...Object.keys(b.memory_bytes ?? {})])) {
+    const before = a.memory_bytes?.[key],
+      after = b.memory_bytes?.[key];
+    memory[key] = before == null || after == null ? null : after - before;
+  }
   const leaks: string[] = [];
-  if ((totals.orphan_nodes ?? 0) > 0)
-    leaks.push(`${totals.orphan_nodes} more orphan nodes (created but never added to the tree or freed)`);
-  if (nonNode > 0) leaks.push(`${nonNode} more non-node objects (resources, RefCounted, Objects)`);
+  if ((totals.orphan_nodes ?? 0) > 0) leaks.push(`${totals.orphan_nodes} more orphan nodes (outside the tree)`);
+  if (complete && nonNode > 0) leaks.push(`${nonNode} more non-node objects (resources, RefCounted, Objects)`);
   return {
     totals,
+    ...(Object.keys(memory).length ? { memory_bytes: memory } : {}),
     ...(Object.keys(tree).length ? { tree: first(tree, limit) } : {}),
     ...(orphans && Object.keys(orphans).length ? { orphans: first(orphans, limit) } : {}),
     ...(leaks.length ? { suspects: leaks } : {}),

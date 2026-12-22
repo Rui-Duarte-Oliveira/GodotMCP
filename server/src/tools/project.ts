@@ -13,6 +13,8 @@ export default defineTool({
     open: {
       desc: "Switch to another project folder.",
       params: { path: z.string().describe("folder with project.godot") },
+      // Work still running would go on in the new project, so both switches wait for it.
+      long: true,
       run: async ({ path }, ctx) => s.openProject(ctx, path),
     },
     create: {
@@ -24,6 +26,7 @@ export default defineTool({
         main_scene: z.string().optional().describe("root node type of res://main.tscn, e.g. Node2D"),
       },
       example: { path: "/home/me/games/new_game", renderer: "gl_compatibility", main_scene: "Node2D" },
+      long: true,
       run: async (a, ctx) => s.createProject(ctx, a.path, a.name, a.renderer, a.main_scene),
     },
     info: {

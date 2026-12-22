@@ -3,9 +3,9 @@
  * (the official binaries' `--doctool` XML has empty descriptions; this dump carries them).
  * Generated once per version into <user cache>/godot-mcp/docs/<version>/ and parsed on first use.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { cacheHome, enginesDir, godotVersion, isGodotBinary } from "../config.ts";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
+import { cacheHome, enginesDir, godotBinaries, godotVersion } from "../config.ts";
 import { fail } from "../errors.ts";
 import { runToEnd } from "../procs.ts";
 
@@ -95,12 +95,15 @@ function compareVersions(a: string, b: string): number {
 
 /** Looks for a Godot binary of the wanted version in the engines dir and next to the current binary. */
 export function findEngine(wanted: string, currentBin: string): string | undefined {
-  const dirs = [enginesDir(), dirname(currentBin), dirname(dirname(currentBin))];
+  // On macOS the binary is inside Godot.app/Contents/MacOS: look next to the app.
+  const beside = dirname(currentBin.replace(/\/[^/]+\.app\/Contents\/MacOS\/[^/]+$/, "/app"));
+  const dirs = [enginesDir(), beside, dirname(beside)];
   const found: Array<{ bin: string; version: string }> = [];
   const short = wanted.split(".").slice(0, 2).join(".");
   for (const dir of dirs) {
-    for (const bin of executables(dir, 0)) {
-      if (!basename(bin).includes(short) || /mono/i.test(bin)) continue;
+    for (const bin of godotBinaries(dir, 1)) {
+      // Every macOS app is called Godot, so its folder may name the version.
+      if (!relative(dir, bin).includes(short) || /mono/i.test(bin)) continue;
       try {
         const version = godotVersion(bin);
         if (version.startsWith(prefixOf(wanted))) found.push({ bin, version });
@@ -110,23 +113,6 @@ export function findEngine(wanted: string, currentBin: string): string | undefin
     }
   }
   return found.sort((a, b) => compareVersions(a.version, b.version)).at(-1)?.bin;
-}
-
-function executables(dir: string, depth: number): string[] {
-  if (!existsSync(dir)) return [];
-  const out: string[] = [];
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let st;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory() && depth < 1) out.push(...executables(full, depth + 1));
-    else if (st.isFile() && isGodotBinary(name, st.mode)) out.push(full);
-  }
-  return out;
 }
 
 async function generate(bin: string, file: string): Promise<void> {

@@ -27,8 +27,6 @@ func teardown() -> void:
 ## ResourceSaver leaves Godot's global undo history marked dirty even after a verified save.
 ## Only retire an MCP-only history on quit, once every edit is saved or explicitly discarded.
 func prepare_quit(_p: Dictionary) -> void:
-	if _edits.is_empty():
-		return
 	var ur := ctx.plugin.get_undo_redo()
 	var history := ur.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
 	for i in history.get_history_count():
@@ -44,14 +42,24 @@ func track_edit(p: Dictionary) -> void:
 		_edits[path] = {"current": 0, "saved": 0, "disk": _matching_hash(path, load(path))}
 	var ur := ctx.plugin.get_undo_redo()
 	_next_edit += 1
-	ur.add_do_method(self, "_set_edit", path, _next_edit)
-	ur.add_undo_method(self, "_set_edit", path, _edits[path].current)
+	var saves: bool = p.get("saves", false)
+	ur.add_do_method(self, "_set_edit", path, _next_edit, saves)
+	ur.add_undo_method(self, "_set_edit", path, _edits[path].current, saves)
 
 
-func _set_edit(path: String, edit: int) -> void:
+## For a module that saved a resource file itself.
+func mark_saved(p: Dictionary) -> void:
+	_on_saved(load(str(p.path)))
+
+
+func _set_edit(path: String, edit: int, saves: bool) -> void:
 	var state: Dictionary = _edits[path]
 	state.current = edit
 	state.erase("values")
+	if saves:
+		state.saved = edit
+		state.disk = FileAccess.get_sha256(path)
+		return
 	# Undo can reach the old saved version after another writer replaced the file.
 	if edit == state.saved and state.disk != FileAccess.get_sha256(path):
 		state.saved = -1
@@ -172,6 +180,7 @@ func methods() -> Dictionary:
 	return {
 		"resource.prepare_quit": prepare_quit,
 		"resource.track_edit": track_edit,
+		"resource.mark_saved": mark_saved,
 		"resource.unsaved": unsaved,
 		"resource.conflicts": conflicts,
 		"resource.check_save": check_save,
@@ -292,12 +301,21 @@ static func created(
 
 
 func edit(p: Dictionary) -> Variant:
-	if p.has("property") and typeof(p.get("values")) == TYPE_DICTIONARY and p.values.has("type"):
+	if p.has("property"):
 		var holder: Variant = _holder(p)
 		if ctx.is_err(holder):
 			return holder
 		var obj: Object = holder[0]
-		if Common.has_property(obj, str(p.property)) and obj.get(str(p.property)) == null:
+		# The holder is saved along with the resource, so its script matters too.
+		var checked := ctx.check_script(obj, str(p.property))
+		if ctx.is_err(checked):
+			return checked
+		var typed: bool = typeof(p.get("values")) == TYPE_DICTIONARY and p.values.has("type")
+		if (
+			typed
+			and Common.has_property(obj, str(p.property))
+			and obj.get(str(p.property)) == null
+		):
 			return _create_in(p, obj, str(holder[1]))
 	var t: Variant = Common.target(ctx, p)
 	if ctx.is_err(t):
@@ -333,6 +351,9 @@ func save(p: Dictionary) -> Variant:
 	var res: Resource = load(path)
 	if res == null:
 		return ctx.err("Cannot load %s; fix the file before saving." % path)
+	var checked: Dictionary = ctx.check_script(res)
+	if ctx.is_err(checked):
+		return checked
 	if not p.get("overwrite", false):
 		if unsaved({}).has(path):
 			var conflict := check_save({"path": path})
@@ -351,6 +372,9 @@ func duplicate(p: Dictionary) -> Variant:
 	var t: Variant = Common.target(ctx, p)
 	if ctx.is_err(t):
 		return t
+	var checked := ctx.check_script(t.res)
+	if ctx.is_err(checked):
+		return checked
 	var to := ctx.normalize_path(str(p.get("to", "")))
 	if FileAccess.file_exists(to):
 		return ctx.err('%s already exists; pick another "to" path.' % to)

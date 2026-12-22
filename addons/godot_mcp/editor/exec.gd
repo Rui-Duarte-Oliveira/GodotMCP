@@ -30,7 +30,28 @@ func run(p: Dictionary) -> Variant:
 		"scene": EditorInterface.get_edited_scene_root(),
 		"tree": ctx.plugin.get_tree(),
 	}
-	return await Snippet.run(p, bindings, TYPES)
+	var result: Dictionary = await Snippet.run(p, bindings, TYPES)
+	if result.has("_error") and "Nonexistent function" in result._error:
+		# 4.8 omits the placeholder hint. Check the method really exists before suggesting headless.
+		var pattern := RegEx.create_from_string(
+			"Nonexistent function '([^']+)' in base '[^']+ [(]([^')]+)[)]'"
+		)
+		var hit := pattern.search(result._error)
+		if hit != null and _placeholder_method(hit.get_string(2), hit.get_string(1)):
+			result._error += " (placeholder)"
+	return result
+
+
+func _placeholder_method(type: String, method: String) -> bool:
+	for entry in ProjectSettings.get_global_class_list():
+		if entry.class == type:
+			var script := ResourceLoader.get_cached_ref(entry.path) as Script
+			if script == null or script.is_tool():
+				return false
+			for info in script.get_script_method_list():
+				if info.name == method:
+					return true
+	return false
 
 
 func sources(p: Dictionary) -> Variant:

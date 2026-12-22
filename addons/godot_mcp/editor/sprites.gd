@@ -86,10 +86,19 @@ func frames(p: Dictionary) -> Variant:
 	else:
 		sf.set("animations", after)
 		ctx.session.count_edit(path)
-	var e: Variant = Common.save(ctx, sf, path)
+	var e: Variant = _save(sf, path)
 	if ctx.is_err(e):
 		return e
 	return {"path": path, "animation": str(name), "frames": list.size(), "saved": true}
+
+
+## Saves the file and clears its unsaved mark, or the next scene save would take it for an edit in
+## conflict with the disk.
+func _save(res: Resource, path: String) -> Variant:
+	var e: Variant = Common.save(ctx, res, path)
+	if not ctx.is_err(e):
+		ctx.server.methods["resource.mark_saved"].call({"path": path})
+	return e
 
 
 ## Creates or updates one AtlasTexture file per item {path, region, margin?} on `sheet`.
@@ -123,7 +132,7 @@ func atlas(p: Dictionary) -> Variant:
 		at.atlas = sheet
 		at.region = made.region
 		at.margin = made.margin
-		var e: Variant = Common.save(ctx, at, path)
+		var e: Variant = _save(at, path)
 		if ctx.is_err(e):
 			return e
 		ctx.session.count_edit(path)

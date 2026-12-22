@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { capped } from "../project/fs_helpers.ts";
+import { fail } from "../errors.ts";
 import type { EditorClient } from "./client.ts";
 
 /**
@@ -15,16 +15,16 @@ export class Session {
   written: Set<string> = new Set();
   /** Files whose current state the server knows without having written them (saved by the editor for it). */
   known: Set<string> = new Set();
-  /** Modification times of the project's source files when this session began (see outside). */
+  /** Modification times of the project's source files and project.godot when this session began. */
   private startTimes: Map<string, number> | undefined;
   /** Takes that snapshot; set by Ctx, since the session does not know the project. */
   snapshot: () => Map<string, number> | undefined = () => undefined;
-  /** res:// paths of source files created or changed since a snapshot; set by Ctx. */
+  /** res:// paths of those files created, changed or deleted since a snapshot; set by Ctx. */
   changedSince: (times: Map<string, number>) => string[] = () => [];
   /** Ids of every session started by this process, newest last, for revert. */
   readonly history: string[] = [];
-  /** Sessions of this process that ended after writing files, oldest first. */
-  readonly past: Array<{ session: string; files: string[] }> = [];
+  /** Sessions with writes or observed outside changes, oldest first. */
+  readonly past: SessionPaths[] = [];
   /** What to let go of when the session ends (the agent's held and blocked game input), by key. */
   private atEnd = new Map<string, () => Promise<unknown>>();
   /** Tool calls running now; a long one (a soak, a test run) is not idle time. */
@@ -84,6 +84,11 @@ export class Session {
     }
   }
 
+  /** A tool call is running. */
+  get busy(): boolean {
+    return this.calls > 0;
+  }
+
   /** Runs `release` when this session ends (starting one if none is active); a later one with the same key replaces it. */
   onEnd(key: string, release: () => Promise<unknown>): void {
     this.current();
@@ -105,48 +110,76 @@ export class Session {
     // Their game calls go through the editor and touch this session, so it ends only after them.
     for (const release of releases) await release().catch(() => undefined);
     clearTimeout(this.idleTimer);
-    const summary = { session: this.id, files: [...this.written] };
-    this.editor.notify("session.end", { ...summary, reason });
-    const outside = this.outside();
-    const earlier = this.earlierCounts();
-    if (summary.files.length) this.past.push(summary);
+    const record = this.currentPaths();
+    this.editor.notify("session.end", { session: this.id, files: record.files, reason });
+    const summary = this.report(true, 0, record);
+    if (record.files.length || record.outside.length) this.past.push(record);
     this.id = "";
     this.written = new Set();
     this.startTimes = undefined;
-    return { ...summary, ...outside, ...(earlier ? { earlier } : {}) };
+    return summary;
   }
 
-  /**
-   * Source files created or changed since this session began that the server did not write (edits
-   * by other tools or the developer): not backed up, so revert cannot restore them.
-   */
-  outside(): { outside?: string[]; outside_count?: number } {
-    if (!this.active || !this.startTimes) return {};
-    const paths = this.changedSince(this.startTimes).filter((path) => !this.written.has(path) && !this.known.has(path));
-    if (!paths.length) return {};
-    return { outside: paths.slice(0, 20), ...(paths.length > 20 ? { outside_count: paths.length } : {}) };
+  private currentPaths(): SessionPaths {
+    const outside = this.startTimes
+      ? this.changedSince(this.startTimes).filter((path) => !this.written.has(path) && !this.known.has(path))
+      : [];
+    return { session: this.id, files: [...this.written], outside };
   }
 
-  /**
-   * Files written by earlier sessions of this process, by session id. A long piece of work spans
-   * several sessions (each ends after idle_seconds), and revert takes one session at a time.
-   */
-  earlierCounts(): Record<string, number> | undefined {
-    return this.past.length ? Object.fromEntries(this.past.map((s) => [s.session, s.files.length])) : undefined;
+  paths(session: string, kind: "files" | "outside", offset: number, limit: number) {
+    const record = session === this.id ? this.currentPaths() : this.past.find((s) => s.session === session);
+    if (!record) fail("Unknown session; use godot_session status in the same connection.");
+    const paths = record[kind];
+    return {
+      session,
+      total: paths.length,
+      [kind]: paths.slice(offset, offset + limit),
+      ...(offset + limit < paths.length ? { next_offset: offset + limit } : {}),
+    };
   }
 
-  /** Like earlierCounts, with up to 20 files of each session. */
-  earlier(): Record<string, string[]> | undefined {
-    if (!this.past.length) return undefined;
-    return Object.fromEntries(this.past.map((s) => [s.session, capped(s.files, 20)]));
+  report(ending = false, offset = 0, record = this.currentPaths()) {
+    const { session, files, outside } = record;
+    const end = Math.max(0, this.past.length - offset);
+    const past = this.past.slice(Math.max(0, end - 8), end).reverse();
+    const pastOutside = past.filter((s) => s.outside.length);
+    return {
+      session: session || null,
+      files_count: files.length,
+      outside_count: outside.length,
+      ...(outside.length ? briefPaths("outside", outside) : {}),
+      ...(pastOutside.length ? { earlier_outside: bySession(pastOutside, "outside") } : {}),
+      ...(past.length ? { earlier: bySession(past, "files", ending) } : {}),
+      ...(offset + past.length < this.past.length ? { earlier_next_offset: offset + past.length } : {}),
+      ...briefPaths("files", files),
+    };
   }
 }
 
-interface Summary {
+interface SessionPaths {
   session: string;
   files: string[];
-  outside?: string[];
-  outside_count?: number;
-  /** File counts of earlier sessions of this process (status lists their files). */
-  earlier?: Record<string, number>;
+  outside: string[];
+}
+type Summary = ReturnType<Session["report"]>;
+
+/** Each session's paths while they are short, else (or with `counts`) how many it has. */
+function bySession(sessions: SessionPaths[], kind: "files" | "outside", counts = false) {
+  const lists = Object.fromEntries(sessions.map((s) => [s.session, s[kind]]));
+  if (!counts && JSON.stringify(lists).length <= 500) return lists;
+  return Object.fromEntries(sessions.map((s) => [s.session, s[kind].length]));
+}
+
+function briefPaths(kind: "files" | "outside", paths: string[]) {
+  if (paths.length <= 40 && JSON.stringify(paths).length <= 550) return { [kind]: paths };
+  const counts = new Map<string, number>();
+  for (const path of paths) {
+    const folder = path.slice(0, path.lastIndexOf("/") + 1);
+    counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  }
+  const folders = Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]).slice(0, 5));
+  const other = paths.length - Object.values(folders).reduce((a, b) => a + b, 0);
+  if (other) folders.other = other;
+  return { [kind]: paths.slice(0, 3), [kind + "_by_folder"]: folders };
 }

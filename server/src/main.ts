@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Ctx, log } from "./context.ts";
 import { ToolError } from "./errors.ts";
-import { installCommand, updateAddonAtStart } from "./project/install.ts";
+import { installCommand, updateAddon } from "./project/install.ts";
 import { stopAllChildren } from "./procs.ts";
 import { createServer } from "./server.ts";
 import { activeTools } from "./tools/index.ts";
@@ -53,7 +53,7 @@ async function main(): Promise<void> {
   // stdout carries only protocol bytes; a person who started it by hand reads stderr.
   if (process.stdin.isTTY) process.stderr.write("godot-mcp is an MCP server; an MCP client starts it. See --help.\n");
   const ctx = new Ctx(projectFromArgs(argv));
-  if (ctx.hasProject) updateAddonAtStart(ctx.project.root, ctx.editor.readInfo()?.pid);
+  if (ctx.hasProject) updateAddon(ctx.project.root, ctx.editor.readInfo()?.pid);
   const server = createServer(ctx, activeTools(ctx.config.toolsets));
   const shutdown = async (): Promise<void> => {
     await ctx.shutdown();

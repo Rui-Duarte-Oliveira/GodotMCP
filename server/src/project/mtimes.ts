@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { projectFiles } from "../lsp/walk.ts";
 import type { Project } from "./paths.ts";
 
@@ -21,9 +21,13 @@ function modificationTimes(project: Project, extensions: string[]): Map<string, 
   return out;
 }
 
+function changed(now: Map<string, number>, before: Map<string, number>): string[] {
+  return [...now].filter(([abs, t]) => before.get(abs) !== t).map(([abs]) => abs);
+}
+
 /** Absolute paths written (or created) since `before`. */
 export function writtenSince(project: Project, before: Map<string, number>): string[] {
-  return [...resourceTimes(project)].filter(([abs, t]) => before.get(abs) !== t).map(([abs]) => abs);
+  return changed(resourceTimes(project), before);
 }
 
 /** Files the editor reads as they are (not imported): it reloads them when they change. */
@@ -36,7 +40,17 @@ export function sourceTimes(project: Project): Map<string, number> {
 
 /** Source files created or changed since `before` (sourceTimes), as absolute paths. */
 export function sourceChangedSince(project: Project, before: Map<string, number>): string[] {
-  return [...sourceTimes(project)].filter(([abs, t]) => before.get(abs) !== t).map(([abs]) => abs);
+  return changed(sourceTimes(project), before);
+}
+
+/** sourceTimes with project.godot, which the editor does not reload from disk like the others. */
+export function sessionTimes(project: Project): Map<string, number> {
+  return modificationTimes(project, [...SOURCE_EXTS, "project.godot"]);
+}
+
+/** Files created, changed or deleted since `before` (sessionTimes), as absolute paths. */
+export function sessionChanges(project: Project, before: Map<string, number>): string[] {
+  return [...changed(sessionTimes(project), before), ...[...before.keys()].filter((abs) => !existsSync(abs))];
 }
 
 /**

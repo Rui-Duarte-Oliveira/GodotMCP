@@ -4,6 +4,9 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { ToolError } from "../errors.ts";
 import { parseGodotJson } from "../godot-text.ts";
 
+/** How long a game gets to answer that it dropped a request. */
+const CANCEL_WAIT_MS = 2000;
+
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
 interface Peer {
@@ -135,20 +138,26 @@ export class RuntimeHub {
     });
   }
 
+  /** Sends a request to a connected game. */
   call(runId: string, method: string, params: Record<string, unknown>, timeoutMs = 60000): Promise<unknown> {
-    const peer = this.peers.get(runId);
-    if (!peer) return Promise.reject(new ToolError(`Run ${runId} is not connected; it may have exited.`));
+    const peer = this.peers.get(runId)!;
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const giveUp = () => {
         peer.pending.delete(id);
         reject(
           new ToolError(
             `The game did not answer ${method} within ${Math.round(timeoutMs / 1000)} s; it may be frozen or at a breakpoint.`,
           ),
         );
+      };
+      const timer = setTimeout(() => {
+        // A game that still runs answers this at once and is free for the next call.
+        peer.ws.send(JSON.stringify({ method: "request.cancel", params: { id } }));
+        pending.timer = setTimeout(giveUp, CANCEL_WAIT_MS);
       }, timeoutMs);
-      peer.pending.set(id, { resolve, reject, timer });
+      const pending = { resolve, reject, timer };
+      peer.pending.set(id, pending);
       peer.ws.send(JSON.stringify({ id, method, params }));
     });
   }

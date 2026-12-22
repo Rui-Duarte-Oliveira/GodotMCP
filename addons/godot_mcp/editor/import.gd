@@ -22,10 +22,7 @@ func reimport(p: Dictionary) -> Variant:
 	# The scan finds new files and imports those that have an importer, which get a .import file.
 	for path: String in p.paths:
 		if not FileAccess.file_exists(path + ".import"):
-			var result: Dictionary = await ctx.server.methods["editor.rescan"].call({})
-			if ctx.is_err(result):
-				fs.resources_reimported.disconnect(collect)
-				return result
+			await ctx.server.methods["editor.rescan"].call({})
 			break
 	var paths := PackedStringArray()
 	for path: String in p.paths:

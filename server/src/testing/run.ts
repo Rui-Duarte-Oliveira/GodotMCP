@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Ctx } from "../context.ts";
+import { IMPORT_LIMIT_MS } from "../editor/launch.ts";
 import { fail, ToolError } from "../errors.ts";
 import { stripAnsi as strip } from "../godot-text.ts";
 import { runToEnd, type RunResult } from "../procs.ts";
@@ -164,7 +165,9 @@ export function parseBuiltinLog(log: string): { results: TestResult[]; open?: st
 async function ensureImported(ctx: Ctx): Promise<void> {
   const dir = join(ctx.project.root, ".godot");
   if (existsSync(join(dir, "global_script_class_cache.cfg")) || existsSync(join(dir, "uid_cache.bin"))) return;
-  await runToEnd(ctx.godotBin(), ["--headless", "--path", ctx.project.root, "--import"], { timeoutMs: 300000 });
+  await runToEnd(ctx.godotBin(), ["--headless", "--path", ctx.project.root, "--import"], {
+    timeoutMs: IMPORT_LIMIT_MS,
+  });
 }
 
 function workDir(ctx: Ctx, name: string): string {

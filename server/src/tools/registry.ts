@@ -2,6 +2,7 @@ import { z } from "zod";
 import { editorEdit } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
 import { ToolError } from "../errors.ts";
+import { queue } from "./queue.ts";
 
 type Handler = (args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>;
 
@@ -20,6 +21,8 @@ export interface Action {
   editor?: string;
   /** True if the action changes the project (counts for pause checks and batching). */
   edits?: boolean;
+  /** True if the action can outlast the client's timeout (an import). It takes its turn among the edits (queue.ts). */
+  long?: boolean;
   run?: Handler;
 }
 
@@ -69,22 +72,10 @@ export const commonParams: Record<string, z.ZodType> = {
   verbose: z.boolean().optional(),
 };
 
-/**
- * Edits run one at a time, in the order they arrive: two moves (or a move and a write) running
- * together would each check files the other is about to change.
- */
-let editsDone: Promise<unknown> = Promise.resolve();
-
 /** Parameters agents pass to the wrong tool, and where they belong. */
 const ELSEWHERE: Record<string, string> = {
   "godot_game get expression": 'use godot_exec {target: "game"} for expressions',
 };
-
-function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
-  const next = editsDone.then(run);
-  editsDone = next.catch(() => undefined);
-  return next;
-}
 
 /** Validates args against the chosen action's own schema and runs it. */
 export async function callTool(tool: Tool, raw: Record<string, unknown>, ctx: Ctx): Promise<unknown> {
@@ -93,7 +84,7 @@ export async function callTool(tool: Tool, raw: Record<string, unknown>, ctx: Ct
     if (!parsed.success) throw new ToolError(`Invalid arguments for ${tool.name}: ${parsed.error.issues[0]?.message}.`);
     return tool.direct.run(parsed.data, ctx);
   }
-  if (Array.isArray(raw.ops)) return oneAtATime(() => runBatch(tool, raw, ctx));
+  if (Array.isArray(raw.ops)) return queue.run(`${tool.name} ops`, () => runBatch(tool, raw, ctx));
   const names = Object.keys(tool.actions);
   const actionName = String(raw.action ?? (names.length === 1 ? names[0] : ""));
   const action = tool.actions[actionName];
@@ -103,11 +94,14 @@ export async function callTool(tool: Tool, raw: Record<string, unknown>, ctx: Ct
   }
   const { action: _a, ops: _o, ...rest } = raw;
   const args = parseArgs(tool, actionName, action, rest);
-  if (!action.edits) return runAction(tool, actionName, action, args, ctx);
-  return oneAtATime(async () => {
-    ctx.assertNotPaused();
+  const run = async () => {
+    if (action.edits) ctx.assertNotPaused();
     return runAction(tool, actionName, action, args, ctx);
-  });
+  };
+  const name = `${tool.name} ${actionName}`;
+  // The session must not end as idle while the work goes on after the answer.
+  if (action.long) return queue.runLong(name, args, () => ctx.session.during(run));
+  return action.edits ? queue.run(name, run) : run();
 }
 
 async function runAction(
@@ -173,6 +167,10 @@ async function runBatch(tool: Tool, raw: Record<string, unknown>, ctx: Ctx): Pro
     ...shared
   } = raw as { action?: unknown; ops: unknown[] } & Record<string, unknown>;
   const batchable = Object.keys(tool.actions).filter((name) => tool.actions[name]!.editor && tool.actions[name]!.edits);
+  if (!batchable.length)
+    throw new ToolError(
+      `${tool.name} takes no ops; ${tool.actions.set_many ? "use its set_many action" : "make one call per edit"}.`,
+    );
   const used = new Set<string>();
   const calls = ops.map((op, i) => {
     if (typeof op !== "object" || op === null) {

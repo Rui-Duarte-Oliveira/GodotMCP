@@ -1,13 +1,15 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Ctx } from "../context.ts";
+import { callScope, type Ctx } from "../context.ts";
+import { appExecutable } from "../config.ts";
+import { crashStatus } from "../editor/exits.ts";
 import { savingScenes } from "../editor/saving.ts";
 import { fail } from "../errors.ts";
 import { spawnTracked, stopChild } from "../procs.ts";
 import { assertRuntimeInstalled } from "../project/install.ts";
 import { attachOutput } from "./output.ts";
-import type { Run } from "./runs.ts";
+import { ending, type Run } from "./runs.ts";
 
 export interface StartOptions {
   mode?: "editor" | "process";
@@ -37,6 +39,7 @@ export interface StartResult {
   exited?: number;
   output?: string[];
   exit_code?: number | null;
+  crashed?: string;
   seconds?: number;
   /** Lines the run printed in all; godot_logs pages them. */
   lines?: number;
@@ -54,6 +57,34 @@ export async function startRun(ctx: Ctx, opts: StartOptions): Promise<StartResul
   }
 }
 
+/** The engine options agents try in args, which reach only the game. */
+const ENGINE_OPTIONS = [
+  "--resolution",
+  "--position",
+  "--screen",
+  "--windowed",
+  "--fullscreen",
+  "--maximized",
+  "--headless",
+  "--disable-vsync",
+  "--max-fps",
+  "--fixed-fps",
+  "--time-scale",
+  "--rendering-method",
+  "--rendering-driver",
+];
+
+/** A game may use the same names, so this is not refused. */
+function warnEngineOptions(args: string[]): void {
+  const found = args.filter((arg) => ENGINE_OPTIONS.includes(arg.split("=")[0]!));
+  if (found.length)
+    callScope
+      .getStore()
+      ?.warnings.push(
+        `${found.join(", ")} went to the game, not to Godot; use headless: true for no window, or start with mode: "process" and set the window, VSync or frame rate through DisplayServer and Engine in godot_exec {target: "game"}.`,
+      );
+}
+
 async function startOne(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
   if (opts.background && (opts.headless || opts.mode === "editor" || opts.build))
     fail("Use background for a rendered process run of the project.");
@@ -65,6 +96,7 @@ async function startOne(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
   const mode = opts.mode ?? (!needsProcess && ctx.editor.readInfo() ? "editor" : "process");
   // Without the autoload the game starts but never answers; say so now instead of after the timeout.
   if (!opts.build) assertRuntimeInstalled(ctx.project.root);
+  warnEngineOptions([...ctx.config.run_args, ...(opts.args ?? [])]);
   if (mode === "editor") {
     if (opts.build) fail('An exported build runs as a process; use mode: "process".');
     if (opts.headless) fail('headless applies to process runs; use mode: "process".');
@@ -75,6 +107,9 @@ async function startOne(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
   if (opts.background) {
     // Godot chooses focus before the autoload runs. The feature confines the setting to this launch.
     const feature = "godot_mcp_background";
+    // Godot for macOS moves a new window onto the screen and activates the app before our code runs.
+    if (process.platform === "darwin")
+      callScope.getStore()?.warnings.push("On macOS a background game can show and take focus while it starts.");
     const features = [opts.env?.GODOT_EDITOR_CUSTOM_FEATURES ?? process.env.GODOT_EDITOR_CUSTOM_FEATURES, feature]
       .filter(Boolean)
       .join(",");
@@ -144,9 +179,12 @@ async function startProcessRun(ctx: Ctx, opts: StartOptions, onConnected?: () =>
     if (/\.(pck|zip)$/i.test(path)) {
       args = ["--main-pack", path];
     } else {
-      const runnable = process.platform === "win32" ? /\.exe$/i.test(path) : (statSync(path).mode & 0o111) !== 0;
-      if (!runnable) fail(`${path} is not executable; pass the exported binary (.exe on Windows) or its .pck.`);
-      bin = path;
+      const program = /\.app\/?$/.test(path) ? appExecutable(path) : path;
+      const runnable =
+        program && (process.platform === "win32" ? /\.exe$/i.test(path) : (statSync(program).mode & 0o111) !== 0);
+      if (!runnable)
+        fail(`${path} is not executable; pass the exported binary (.exe on Windows, .app on macOS) or its .pck.`);
+      bin = program;
       args = [];
     }
     target = path;
@@ -178,8 +216,10 @@ async function startProcessRun(ctx: Ctx, opts: StartOptions, onConnected?: () =>
     target,
   });
   attachOutput(ctx, run, child);
-  child.on("exit", (code) => {
+  child.on("exit", (code, signal) => {
     run.exitCode = code;
+    // Stopping a game that hangs ends it with SIGKILL, which is not a crash.
+    if (!child.killed) run.crash = crashStatus(code, signal);
     run.ready = false;
     run.endedAt = Date.now();
   });
@@ -204,7 +244,7 @@ async function startProcessRun(ctx: Ctx, opts: StartOptions, onConnected?: () =>
       return { run: id, mode: "process", ready: false, exited: 0, output: run.lines.slice(-20).map((l) => l.text) };
     const last = errors.at(-1)?.text ?? run.lines.at(-1)?.text ?? "";
     fail(
-      `The game exited during startup (code ${run.exitCode})${last ? `: ${last.slice(0, 300)}` : ""}; see godot_logs {run: "${id}"}.`,
+      `The game ${run.crash ? "crashed" : "exited"} during startup (${run.crash ?? `code ${run.exitCode}`})${last ? `: ${last.slice(0, 300)}` : ""}; see godot_logs {run: "${id}"}.`,
     );
   }
   run.ready = ctx.runs.hub.connected(id);
@@ -233,6 +273,7 @@ async function untilExit(ctx: Ctx, run: Run, closed: Promise<void>, timeoutMs: n
     run: run.id,
     mode: "process",
     exit_code: run.exitCode,
+    ...(run.crash ? { crashed: run.crash } : {}),
     seconds: Math.round(((run.endedAt ?? Date.now()) - run.startedAt) / 100) / 10,
     output: run.lines.slice(-100).map((l) => prefix[l.level ?? "info"] + l.text),
     lines: run.nextLine - 1,
@@ -260,9 +301,7 @@ export async function stopRun(ctx: Ctx, run: Run): Promise<{ run: string; stoppe
       if (list.sessions.some((s) => s.session === run.debugSession))
         fail(`The editor did not stop run ${run.id}; stop it with the editor's Stop button.`);
     }
-    run.exitCode ??= null;
-    run.endedAt ??= Date.now();
-    run.ready = false;
+    if (run.exitCode === undefined) ctx.runs.endEditorRun(run);
   }
   return { run: run.id, stopped: true, code: run.exitCode };
 }
@@ -275,21 +314,19 @@ export async function syncEditorRuns(ctx: Ctx): Promise<void> {
   } catch {
     return;
   }
-  const list = await ctx.editor.call<{ sessions: Array<{ session: number; ready: boolean }> }>("run.list");
+  const list = await ctx.editor.call<{ sessions: Array<{ session: number; ready: boolean; pid: number }> }>("run.list");
   const live = new Set(list.sessions.map((s) => s.session));
   for (const run of ctx.runs.running()) {
-    if (run.kind === "editor" && !live.has(run.debugSession ?? -1)) {
-      run.exitCode = null;
-      run.endedAt = Date.now();
-    }
+    if (run.kind === "editor" && !live.has(run.debugSession ?? -1)) ctx.runs.endEditorRun(run);
   }
   for (const s of list.sessions) {
     const known = ctx.runs.editorRun(s.session);
     if (known) {
       known.ready ||= s.ready;
+      known.pid ||= s.pid;
       continue;
     }
-    const run = ctx.runs.addEditorRun(s.session, { ready: s.ready, target: "started in the editor" });
+    const run = ctx.runs.addEditorRun(s.session, { ready: s.ready, pid: s.pid, target: "started in the editor" });
     // It started before this server was listening: fetch what it printed so far.
     const backlog = await ctx.editor
       .call<{ entries: unknown[] }>("run.log", { session: s.session })
@@ -322,7 +359,7 @@ export async function waitRun(ctx: Ctx, run: Run, opts: WaitOptions): Promise<Re
         () => run.ready || run.exitCode !== undefined,
         `Run ${run.id} was not ready after ${secs}; check godot_logs.`,
       );
-      if (!run.ready) fail(`Run ${run.id} exited (code ${run.exitCode}) before it was ready; see godot_logs.`);
+      if (!run.ready) fail(`Run ${run.id} ${ending(run)} before it was ready; see godot_logs.`);
       return { run: run.id, ready: true };
     case "exit":
       await poll(() => run.exitCode !== undefined, `Run ${run.id} was still running after ${secs}.`);
@@ -330,6 +367,7 @@ export async function waitRun(ctx: Ctx, run: Run, opts: WaitOptions): Promise<Re
         run: run.id,
         exited: true,
         exit_code: run.exitCode,
+        ...(run.crash ? { crashed: run.crash } : {}),
         output: run.lines.slice(-10).map((l) => l.text.slice(0, 200)),
       };
     case "log": {
@@ -341,7 +379,7 @@ export async function waitRun(ctx: Ctx, run: Run, opts: WaitOptions): Promise<Re
         hit = run.lines.find((l) => l.n > since && re.test(l.text));
         return hit || run.exitCode !== undefined;
       }, `No output line matched /${opts.pattern}/ within ${secs}.`);
-      if (!hit) fail(`Run ${run.id} exited (code ${run.exitCode}) without printing a line matching /${opts.pattern}/.`);
+      if (!hit) fail(`Run ${run.id} ${ending(run)} without printing a line matching /${opts.pattern}/.`);
       return { run: run.id, line: hit.text, cursor: hit.n };
     }
     case "condition": {

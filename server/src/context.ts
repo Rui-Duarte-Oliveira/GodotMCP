@@ -11,8 +11,10 @@ import type { LspState } from "./lsp/connect.ts";
 import type { ObjectSnapshot } from "./perf/analyze.ts";
 import type { DesktopInput } from "./tools/input.ts";
 import { SafeFiles } from "./project/files.ts";
-import { DiskTimes, sourceChangedSince, sourceTimes } from "./project/mtimes.ts";
+import { updateGodotCaches } from "./project/godot_cache.ts";
+import { DiskTimes, sessionChanges, sessionTimes } from "./project/mtimes.ts";
 import { Project } from "./project/paths.ts";
+import { cleanup } from "./project/storage.ts";
 import { touchSidecarOwners } from "./project/uids.ts";
 
 /** The tool call being handled: the client's cancel signal and progress reporting (if it asked). */
@@ -51,11 +53,18 @@ export class Ctx {
   /** Client name from the MCP handshake, e.g. "claude-code". */
   clientName = "agent";
   areas: AreaServices = {};
+  /** Tools this server offers. They are fixed at startup, unlike `config`, which follows the open project. */
+  tools: ReadonlySet<string> = new Set();
   private _diskTimes?: DiskTimes;
   /** Cleanup callbacks run on shutdown (stop LSP/DAP workers, …). */
   readonly cleanups: Array<() => void | Promise<void>> = [];
   /** When the server opened the project: files changed on disk since then may hold new problems. */
   openedAt = Date.now();
+
+  /** Something was stored under .godot/mcp/out by this process. */
+  stored = false;
+  /** The automatic cleanup ran, or must not run because the agent is bringing back old files. */
+  cleaned = false;
 
   constructor(projectPath: string | undefined) {
     if (projectPath) this._project = new Project(projectPath);
@@ -65,9 +74,9 @@ export class Ctx {
       () => this.agentName,
     );
     this.session = new Session(this.editor, () => this.config.idle_seconds);
-    this.session.snapshot = () => (this._project ? sourceTimes(this._project) : undefined);
+    this.session.snapshot = () => (this._project ? sessionTimes(this._project) : undefined);
     this.session.changedSince = (times) =>
-      this._project ? sourceChangedSince(this._project, times).map((abs) => this.project.res(abs)) : [];
+      this._project ? sessionChanges(this._project, times).map((abs) => this.project.res(abs)) : [];
     this.runs = new Runs(this.editor);
     this.editor.onEvent = (event, data) => {
       if (event === "paused") this.paused = true;
@@ -79,8 +88,8 @@ export class Ctx {
       if (scope) scope.usedEditor = true;
       if (method !== "session.state") this.session.touch();
     };
-    this.editor.onConnect = () => {
-      this.paused = false;
+    this.editor.onConnect = (paused) => {
+      this.paused = paused;
       this.diskTimes.snapshot();
       if (this.session.active) this.editor.notify("session.begin", { session: this.session.id });
     };
@@ -115,6 +124,8 @@ export class Ctx {
     await this.dropAreaState();
     this.editor.close();
     this._project = project;
+    this.stored = false;
+    this.cleaned = false;
     this.openedAt = Date.now();
     this._files = undefined;
     this.config = loadConfig(project.root);
@@ -133,7 +144,10 @@ export class Ctx {
       files.afterWrite = async (paths, reverting) => {
         const written = paths.filter((p) => p.startsWith("res://")).map((p) => this.project.abs(p));
         files.seen([...written, ...touchSidecarOwners(this.project, paths)]);
-        if (!this.editor.connected) return;
+        if (!this.editor.connected) {
+          if (!this.editor.running) this.updateCaches(paths);
+          return;
+        }
         if (!reverting && paths.includes("res://project.godot")) {
           const path = "res://project.godot";
           // The files are written by now, so a failure here must not make the call look failed.
@@ -168,6 +182,41 @@ export class Ctx {
       this._files = files;
     }
     return this._files;
+  }
+
+  /**
+   * Cleans up .godot/mcp once per process and project, after the first call that stored something
+   * there. Never during a call: a revert reads its backup across several waits. Returns what it
+   * removed as a line for the agent.
+   */
+  autoCleanup(): string | undefined {
+    if (this.cleaned || this.session.busy || !this._project) return;
+    if (!this.stored && !this.session.history.length) return;
+    this.cleaned = true;
+    try {
+      const done = cleanup(this, { apply: true });
+      if (!done.files && !done.backups) return;
+      const mb = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
+      const text = `Cleaned up .godot/mcp: removed ${done.files} old capture files (${mb(done.bytes)}) and ${done.backups} expired session backups (${mb(done.backup_bytes)})${done.skipped ? `; ${done.skipped} changed or could not be removed` : ""}.`;
+      log(text);
+      return text;
+    } catch (error) {
+      log(`cleanup: ${(error as Error).message}`);
+      return;
+    }
+  }
+
+  /** The files are written by now, so a failure here is a warning, not a failed call. */
+  private updateCaches(paths: string[]): void {
+    try {
+      updateGodotCaches(this.project, paths);
+    } catch (error) {
+      callScope
+        .getStore()
+        ?.warnings.push(
+          `Godot's uid and class caches in .godot could not be updated; start the editor once with godot_editor {action: "start"} before running the project. (${(error as Error).message})`,
+        );
+    }
   }
 
   /** Modification times of the files the editor reads as they are, for rescan's changed list. */

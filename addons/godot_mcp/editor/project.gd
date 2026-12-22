@@ -5,7 +5,15 @@ extends RefCounted
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 
+const PROJECT := "res://project.godot"
+
 var ctx: McpContext
+# project.godot as the editor last read or saved it here.
+var _disk := ""
+
+
+func setup() -> void:
+	_disk = FileAccess.get_sha256(PROJECT)
 
 
 func methods() -> Dictionary:
@@ -34,6 +42,7 @@ func get_setting(p: Dictionary) -> Variant:
 
 ## settings: [{key, value}] with value as GDScript literal text, or null to erase.
 func set_settings(p: Dictionary) -> Variant:
+	_take_outside_edits()
 	var changes: Array = p.get("settings", [])
 	var parsed: Array = []
 	for item: Dictionary in changes:
@@ -52,11 +61,12 @@ func set_settings(p: Dictionary) -> Variant:
 	# One call per direction: batch undo runs ops in reverse, and the save must follow the restore.
 	ur.add_do_method(self, "_apply", parsed.map(func(c: Array) -> Array: return [c[0], c[1]]))
 	ur.add_undo_method(self, "_apply", parsed.map(func(c: Array) -> Array: return [c[0], c[2]]))
-	ctx.commit("res://project.godot")
+	ctx.commit(PROJECT)
 	return {"changed": parsed.map(func(c: Array) -> String: return c[0])}
 
 
 func autoload(p: Dictionary) -> Variant:
+	_take_outside_edits()
 	var name := str(p.get("name", ""))
 	var key := "autoload/" + name
 	var path := str(p.get("path", ""))
@@ -76,17 +86,18 @@ func autoload(p: Dictionary) -> Variant:
 	else:
 		ur.add_do_method(self, "_apply", [[key, path]])
 		ur.add_undo_method(self, "_apply", [[key, old]])
-	ctx.commit("res://project.godot")
+	ctx.commit(PROJECT)
 	return {"changed": [key]}
 
 
 func plugin_enabled(p: Dictionary) -> Variant:
+	_take_outside_edits()
 	var path := str(p.get("path", ""))
 	var enabled := bool(p.get("enabled", true))
 	var ur := ctx.begin(("enable " if enabled else "disable ") + path.get_base_dir().get_file())
 	ur.add_do_method(self, "_plugin", path, enabled)
 	ur.add_undo_method(self, "_plugin", path, not enabled)
-	ctx.commit("res://project.godot")
+	ctx.commit(PROJECT)
 	if EditorInterface.is_plugin_enabled(path) != enabled:
 		return ctx.err(
 			(
@@ -101,13 +112,16 @@ func plugin_enabled(p: Dictionary) -> Variant:
 ## does not save the old values back over the restored file.
 func reload(p: Dictionary) -> Variant:
 	var cfg := ConfigFile.new()
-	if cfg.load("res://project.godot") != OK:
+	if cfg.load(PROJECT) != OK:
 		return ctx.err("Cannot read project.godot.")
 	var in_file := {}
 	var changed: Array = []
 	for section in cfg.get_sections():
 		for key in cfg.get_section_keys(section):
 			var full: String = key if section.is_empty() else section + "/" + key
+			# Godot writes this line itself; as a setting it would be saved a second time.
+			if full == "config_version":
+				continue
 			in_file[full] = true
 			var value: Variant = cfg.get_value(section, key)
 			if full == "editor_plugins/enabled":
@@ -142,27 +156,43 @@ func reload(p: Dictionary) -> Variant:
 		changed.append(name)
 	if p.get("save_project", false) and ProjectSettings.save() != OK:
 		return ctx.err("Could not save project.godot; check its permissions.")
+	_disk = FileAccess.get_sha256(PROJECT)
 	return {"changed": changed}
+
+
+## The editor saves its own copy of every setting, so one added to the file since (by hand, by Git)
+## would be lost: take the file's settings first. Undo and redo save too, hence also in the steps.
+func _take_outside_edits() -> void:
+	if FileAccess.get_sha256(PROJECT) != _disk:
+		reload({})
+
+
+func _save() -> void:
+	ProjectSettings.save()
+	_disk = FileAccess.get_sha256(PROJECT)
 
 
 ## Sets [[key, value], …] (null erases) and saves project.godot.
 func _apply(pairs: Array) -> void:
+	_take_outside_edits()
 	for pair: Array in pairs:
 		ProjectSettings.set_setting(pair[0], pair[1])
-	ProjectSettings.save()
+	_save()
 
 
 func _autoload(name: String, path: String, add: bool) -> void:
+	_take_outside_edits()
 	if add:
 		ctx.plugin.add_autoload_singleton(name, path)
 	else:
 		ctx.plugin.remove_autoload_singleton(name)
-	ProjectSettings.save()
+	_save()
 
 
 func _plugin(path: String, enabled: bool) -> void:
+	_take_outside_edits()
 	EditorInterface.set_plugin_enabled(path, enabled)
-	ProjectSettings.save()
+	_save()
 
 
 func _sync_plugins(wanted: Variant) -> void:

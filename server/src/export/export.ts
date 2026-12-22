@@ -4,7 +4,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { godotDataDir } from "../config.ts";
+import { godotDataDir, releaseVersion } from "../config.ts";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { stripAnsi } from "../godot-text.ts";
@@ -48,12 +48,14 @@ export function readPresets(root: string): Preset[] {
   return [...presets.entries()].sort((a, b) => Number(a[0]) - Number(b[0])).map(([, p]) => p);
 }
 
+const HOST_PLATFORM = { win32: "Windows Desktop", darwin: "macOS" }[process.platform as string] ?? "Linux";
+
 export function pickPreset(root: string, name: string | undefined): Preset {
   const presets = readPresets(root);
   if (!presets.length) fail("The project has no export_presets.cfg; add a preset in Project > Export first.");
   if (!name) {
     // A build for this machine is the one that can be run right away.
-    const host = presets.filter((p) => p.platform === (process.platform === "win32" ? "Windows Desktop" : "Linux"));
+    const host = presets.filter((p) => p.platform === HOST_PLATFORM);
     if (presets.length === 1) return presets[0]!;
     if (host.length === 1) return host[0]!;
     fail(`Name the preset: ${presets.map((p) => `"${p.name}"`).join(", ")}.`);
@@ -65,7 +67,7 @@ export function pickPreset(root: string, name: string | undefined): Preset {
 }
 
 export function templatesDir(version: string): string {
-  return join(godotDataDir(), "export_templates", `${version}.stable`);
+  return join(godotDataDir(), "export_templates", `${releaseVersion(version)}.stable`);
 }
 
 /** Template files the preset needs for a debug and a release export (relative to the templates dir). */
@@ -175,9 +177,12 @@ export function checkGdextensions(root: string): Record<string, unknown> {
     for (const preset of presets) {
       const platform = PLATFORM_KEYS[preset.platform];
       if (!platform) continue;
-      const arch = preset.options["binary_format/architecture"] || (platform === "web" ? "wasm32" : "x86_64");
+      const arch =
+        preset.options["binary_format/architecture"] || ({ web: "wasm32", macos: "universal" }[platform] ?? "x86_64");
       for (const mode of ["debug", "release"]) {
-        const fits = [mode, arch, "single", "double", "threads", "nothreads"];
+        // A universal macOS build carries both architectures.
+        const archs = arch === "universal" ? [arch, "arm64", "x86_64"] : [arch];
+        const fits = [mode, ...archs, "single", "double", "threads", "nothreads"];
         const found = Object.keys(libs).some((key) => {
           const [first, ...tags] = key.split(".");
           return first === platform && tags.every((t) => fits.includes(t));
@@ -218,7 +223,8 @@ function defaultFile(ctx: Ctx, preset: Preset, mode: ExportMode): string {
   const ext: Record<string, string> = {
     Linux: `.${arch}`,
     "Windows Desktop": ".exe",
-    macOS: ".zip",
+    // Only a Mac can run the app; elsewhere the zip keeps its files executable on the way there.
+    macOS: HOST_PLATFORM === "macOS" ? ".app" : ".zip",
     Web: ".html",
     Android: ".apk",
     iOS: ".ipa",
@@ -300,7 +306,7 @@ export async function runExport(
     .filter((f) => f === basename(target) || f.startsWith(`${stem}.`))
     .map((f) => ({
       file: slashes(relative(root, join(dirname(target), f))),
-      bytes: statSync(join(dirname(target), f)).size,
+      bytes: sizeOf(join(dirname(target), f)),
     }));
   return {
     preset: preset.name,
@@ -310,6 +316,12 @@ export async function runExport(
     seconds,
     ...(log.length ? { log } : {}),
   };
+}
+
+/** Bytes of a file, or of everything in a folder (a macOS `.app`). */
+function sizeOf(path: string): number {
+  if (!statSync(path).isDirectory()) return statSync(path).size;
+  return readdirSync(path).reduce((sum, name) => sum + sizeOf(join(path, name)), 0);
 }
 
 function slashes(path: string): string {

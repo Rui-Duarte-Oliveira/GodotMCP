@@ -19,12 +19,12 @@ export default defineTool({
       run: async (a, ctx) => d.cycles(ctx, a.path, a.limit),
     },
     unused: {
-      desc: "Assets nothing references by path, uid, class_name or autoload name (scenes, resources, images, audio, fonts, shaders, scripts); addons skipped unless path. transitive: also those used only by unused files.",
+      desc: "Assets nothing references by path, uid, class_name or autoload name (scenes, resources, images, audio, video, fonts, shaders, scripts); addons skipped unless path. transitive: also those used only by unused files.",
       params: {
         type: z
           .string()
           .optional()
-          .describe("art (images, audio, fonts, shaders, SpriteFrames), a godot_files type, or an extension"),
+          .describe("art (images, audio, video, fonts, shaders, SpriteFrames), a godot_files type, or an extension"),
         path: z.string().optional().describe("folder to look in"),
         exclude: z.array(z.string()).optional().describe("folders or globs to leave out"),
         ignore_referrers: z
@@ -32,7 +32,13 @@ export default defineTool({
           .optional()
           .describe("files/folders/globs whose references do not count (a shader warm-up scene)"),
         transitive: z.boolean().optional(),
-        limit: z.number().optional(),
+        limit: z.number().int().positive().optional().describe("Page size per list (default 100)"),
+        offset: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe("Start in both lists. Follow next_offset and named_elsewhere_next_offset until both end."),
       },
       example: { type: "art", exclude: ["res://graphics"], transitive: true },
       run: async (a, ctx) => d.unused(ctx, a),

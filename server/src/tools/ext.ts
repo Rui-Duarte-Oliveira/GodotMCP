@@ -1,11 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { fail } from "../errors.ts";
-import { parseCommands } from "../game/commands.ts";
+import { COMMANDS, readCommands } from "../game/commands.ts";
 import { syncEditorRuns } from "../game/launch.ts";
 import { defineTool } from "./registry.ts";
-
-const COMMANDS = "res://mcp/commands.gd";
 
 export default defineTool({
   name: "godot_ext",
@@ -17,10 +14,9 @@ export default defineTool({
       desc: "Commands with their arguments and docs.",
       params: {},
       run: async (_a, ctx) => {
-        const file = ctx.project.abs(COMMANDS);
-        if (!existsSync(file))
-          fail(`${COMMANDS} does not exist; add functions there (extends Node) to make project commands.`);
-        return { commands: parseCommands(readFileSync(file, "utf8")) };
+        const commands = readCommands(ctx.project);
+        if (!commands) fail(`${COMMANDS} does not exist; add functions there (extends Node) to make project commands.`);
+        return { commands };
       },
     },
     call: {
@@ -30,13 +26,23 @@ export default defineTool({
         args: z.array(z.unknown()).optional(),
         target: z.enum(["game", "editor"]).optional(),
         run: z.string().optional(),
+        timeout: z.number().min(1).max(600).optional().describe("Seconds to wait (default 120)"),
       },
       example: { name: "give_item", args: ["sword", 3] },
-      run: async (a, ctx) => {
-        const params = { name: a.name, args: a.args ?? [] };
-        if (a.target === "editor") return ctx.editor.call("ext.call", params, 120000);
-        if (!a.run && !ctx.runs.running().length) await syncEditorRuns(ctx);
-        return ctx.runs.call(a.run, "ext.call", params, 120000);
+      // Commands are project code an agent can write, so the rules of godot_exec apply.
+      edits: true,
+      run: async ({ name, args = [], target = "game", run, timeout = 120 }, ctx) => {
+        if (!ctx.config.allow_exec)
+          fail("godot_ext call runs project code, which allow_exec: false in godot-mcp.json disables.");
+        if (target === "game") await syncEditorRuns(ctx);
+        const runId = target === "game" ? ctx.runs.get(run).id : undefined;
+        ctx.appendLog(
+          "exec.log",
+          `--- ${new Date().toISOString()} command ${target}${runId ? ` ${runId}` : ""}\n${JSON.stringify(name)} ${JSON.stringify(args)}\n`,
+        );
+        const params = { name, args };
+        if (target === "editor") return ctx.editor.call("ext.call", params, timeout * 1000);
+        return ctx.runs.call(runId, "ext.call", params, timeout * 1000);
       },
     },
   },

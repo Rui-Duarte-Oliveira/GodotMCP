@@ -283,8 +283,16 @@ func screen(p: Dictionary) -> Variant:
 	var now := Common.current_screen()
 	if wanted == "Game" and now != wanted:
 		# An embedded game can live in a floating window instead of the main tab.
-		var main := EditorInterface.get_editor_main_screen()
-		for view in main.find_children("*", "GameView", true, false):
+		var main := EditorInterface.get_base_control()
+		var views: Array = []
+		if EditorInterface.has_method("get_dock_by_name"):
+			views.append(EditorInterface.call("get_dock_by_name", wanted))
+		else:
+			var screens := EditorInterface.get_editor_main_screen()
+			views = screens.find_children("*", "GameView", true, false)
+		for view: Control in views:
+			if view == null:
+				continue
 			var window := view.get_window()
 			if view.is_visible_in_tree() and window != main.get_window() and window.visible:
 				window.grab_focus()
@@ -332,7 +340,6 @@ func rescan(_p: Dictionary) -> Variant:
 	fs.resources_reimported.connect(on_imported)
 	var refreshed: Dictionary = await ctx.server.methods["files.refresh"].call({})
 	fs.scan()
-	var deadline := Time.get_ticks_msec() + 300000
 	var quiet := 0
 	var seen := -1
 	while quiet < 10:
@@ -342,20 +349,14 @@ func rescan(_p: Dictionary) -> Variant:
 			seen = imported.size()
 		else:
 			quiet += 1
-		if Time.get_ticks_msec() > deadline:
-			fs.resources_reimported.disconnect(on_imported)
-			return ctx.err(
-				(
-					"The filesystem scan and imports did not finish within 300 s; check the editor"
-					+ " (godot_status says whether it answers)."
-				)
-			)
 	fs.resources_reimported.disconnect(on_imported)
 	var out := {"rescanned": true}
 	if not imported.is_empty():
 		out.imported = imported.slice(0, 20) if imported.size() <= 20 else imported.size()
 	if not refreshed.reloaded.is_empty():
 		out.reloaded = refreshed.reloaded
+	if not refreshed.failed.is_empty():
+		out.failed_scripts = refreshed.failed
 	if not refreshed.conflicts.is_empty():
 		out.conflicts = refreshed.conflicts
 	var failed := _failed_imports(fs.get_filesystem())
@@ -428,6 +429,8 @@ func _close_tab(path: String) -> int:
 		return ERR_BUSY
 	for i in 2:
 		await tree.process_frame
+	# Godot 4.7 crashes when the inspector shows a resource that the closing scene uses.
+	EditorInterface.inspect_object(null)
 	var error: int = EditorInterface.call("close_scene")
 	await tree.process_frame
 	return error

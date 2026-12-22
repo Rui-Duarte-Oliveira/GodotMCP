@@ -7,7 +7,7 @@ import {
   missingKeys,
   oneCsv,
   removeKey,
-  setKey,
+  setKeys,
   translationCsvs,
   unusedKeys,
 } from "../content/l10n.ts";
@@ -47,10 +47,10 @@ export default defineTool({
       params: { path, name: z.string().describe("key"), values: z.record(z.string(), z.string()) },
       example: { name: "MENU_PLAY", values: { en: "Play", es: "Jugar" } },
       edits: true,
+      long: true,
       run: async (a: { path?: string; name: string; values: Record<string, string> }, ctx) => {
-        if (!a.name.trim() || /[\r\n]/.test(a.name)) fail("name must be a non-empty single-line key.");
         const file = oneCsv(ctx, a.path);
-        const { text, added } = setKey(file, a.name, a.values);
+        const { text, added } = setKeys(file, [a]);
         await ctx.files.write(file.path, text);
         return {
           changed: [`${file.path}:${a.name}`],
@@ -59,10 +59,27 @@ export default defineTool({
         };
       },
     },
+    set_many: {
+      desc: "Add or update translation keys in one CSV write and reimport. Each name must occur once.",
+      params: {
+        path,
+        entries: z.array(z.object({ name: z.string(), values: z.record(z.string(), z.string()) }).strict()).min(1),
+      },
+      edits: true,
+      long: true,
+      example: { entries: [{ name: "MENU_PLAY", values: { en: "Play", es: "Jugar" } }] },
+      run: async ({ path, entries }, ctx) => {
+        const file = oneCsv(ctx, path);
+        const { text, added } = setKeys(file, entries);
+        await ctx.files.write(file.path, text);
+        return { changed: entries.length, added, ...(await reimportFiles(ctx, [file.path])) };
+      },
+    },
     remove: {
       desc: "Remove a key. Reimports.",
       params: { path, name: z.string() },
       edits: true,
+      long: true,
       run: async (a: { path?: string; name: string }, ctx) => {
         const file = oneCsv(ctx, a.path);
         await ctx.files.write(file.path, removeKey(file, a.name));
@@ -83,6 +100,7 @@ export default defineTool({
       desc: "Add a locale column (texts copied from locale from, default the first, as placeholders), reimport, register its .translation.",
       params: { path, name: z.string().describe("locale code, e.g. tl_PH"), from: z.string().optional() },
       edits: true,
+      long: true,
       run: async (a: { path?: string; name: string; from?: string }, ctx) => addLocale(ctx, a.path, a.name, a.from),
     },
     audit: {

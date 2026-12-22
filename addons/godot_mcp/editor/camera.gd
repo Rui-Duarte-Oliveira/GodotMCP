@@ -5,6 +5,7 @@ extends RefCounted
 ## widget, center_at, the 3D View menu), which keeps the developer's navigation consistent.
 
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
+const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
 
 ## 3D View menu shortcuts and their English labels (Godot 4.4 cannot look shortcuts up).
 const VIEW_ITEMS := {
@@ -29,7 +30,7 @@ func methods() -> Dictionary:
 func camera(p: Dictionary) -> Variant:
 	var target := str(p.get("target", ""))
 	if target.is_empty():
-		target = "3d" if _screen_is_3d() else "2d"
+		target = "3d" if Common.current_screen() == "3D" else "2d"
 	if target == "2d":
 		return await _camera_2d(p)
 	if target == "3d":
@@ -153,13 +154,19 @@ func _camera_3d(p: Dictionary) -> Variant:
 	var pressed: Variant = await _press_3d(host, cam, steps, projection)
 	if ctx.is_err(pressed):
 		return pressed
-	# The editor eases the camera towards its new pose; wait until it settles.
+	# The editor does not draw very small easing steps, so the camera can hold still for a few
+	# frames and then move once more. Wait for a pause.
 	var last := cam.global_transform
-	for i in 120:
+	var moved := Time.get_ticks_msec()
+	var deadline := moved + 3000
+	var still := 0
+	while (still < 4 or Time.get_ticks_msec() - moved < 200) and Time.get_ticks_msec() < deadline:
 		await tree.process_frame
-		if cam.global_transform.is_equal_approx(last) and i > 2:
-			break
-		last = cam.global_transform
+		still += 1
+		if cam.global_transform != last:
+			last = cam.global_transform
+			moved = Time.get_ticks_msec()
+			still = 0
 	return _state_3d(cam)
 
 
@@ -251,15 +258,6 @@ func _press(host: Node, item: String) -> String:
 				menu.id_pressed.emit(menu.get_item_id(i))
 				return ""
 	return 'The 3D View menu has no "%s" item in this Godot version.' % spec[1]
-
-
-func _screen_is_3d() -> bool:
-	return EditorInterface.get_editor_main_screen().get_children().any(
-		func(child: Node) -> bool:
-			return (
-				child is Control and (child as Control).visible and child.is_class("Node3DEditor")
-			)
-	)
 
 
 func _find(under: Node, cls: String) -> Node:

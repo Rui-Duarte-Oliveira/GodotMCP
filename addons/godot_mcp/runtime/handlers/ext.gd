@@ -1,11 +1,14 @@
+@tool
 extends RefCounted
 ## Project commands: functions in res://mcp/commands.gd, called inside the running game.
 ## The script is instantiated per call; a Node script is added under the runtime node so that
-## get_tree() and absolute node paths work, then freed.
+## get_tree() and absolute node paths work, then freed. @tool because editor/ext.gd uses invoke().
 
 const McpRuntimeCore := preload("res://addons/godot_mcp/runtime/runtime.gd")
+const Snippet := preload("res://addons/godot_mcp/runtime/handlers/exec.gd")
 const Value := preload("res://addons/godot_mcp/core/value.gd")
 const COMMANDS := "res://mcp/commands.gd"
+const CALLV_ERROR := "Error calling method from 'callv': "
 
 var rt: McpRuntimeCore
 
@@ -40,9 +43,34 @@ func call_command(p: Dictionary) -> Variant:
 		}
 	if instance is Node:
 		rt.add_child(instance)
-	var result: Variant = await instance.callv(name, args)
+	var result := await invoke(instance, name, args)
 	_free(instance)
-	return {"result": Value.to_json(result)}
+	return result
+
+
+## Calls a command and says when it failed. Godot only logs wrong arguments and script errors, and
+## returns null for both, like a command that returns nothing.
+static func invoke(instance: Object, name: String, args: Array) -> Dictionary:
+	var log := Snippet.logger()
+	var start: int = log.call("cursor") if log != null else 0
+	var value: Variant = await instance.callv(name, args)
+	var out := {"result": Value.to_data(value)}
+	if log == null:
+		out.note = "A null result can also be an error in the command; telling them apart needs Godot 4.5+."
+		return out
+	var entries: Array = log.call("since", start)
+	for entry: Dictionary in entries:
+		var text := str(entry.text)
+		if text.begins_with(CALLV_ERROR + "'") and text.contains("::%s'" % name):
+			return {"_error": "%s was not called: %s" % [name, text.trim_prefix(CALLV_ERROR)]}
+		if entry.kind == "script" and str(entry.file) == COMMANDS:
+			return {"_error": "%s failed at %s:%d: %s" % [name, COMMANDS, int(entry.line), text]}
+	var errors := Snippet._errors(entries, {"path": COMMANDS, "file": COMMANDS})
+	if not errors.is_empty():
+		out.errors = errors.slice(0, 10)
+		if errors.size() > 10:
+			out.errors_omitted = errors.size() - 10
+	return out
 
 
 func _free(instance: Object) -> void:
