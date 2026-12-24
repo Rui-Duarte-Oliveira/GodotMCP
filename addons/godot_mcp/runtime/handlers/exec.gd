@@ -256,10 +256,15 @@ static func _execute(
 		result.note = "Printed output capture needs Godot 4.5+."
 		return result
 	var output := ""
+	var parse_error := ""
 	for entry: Dictionary in entries:
 		if entry.kind == "out" or entry.kind == "stderr":
 			output += str(entry.text) + "\n"
+		elif parse_error.is_empty() and str(entry.text).begins_with("Parse Error:"):
+			parse_error = "%s:%d: %s" % [entry.file, entry.line, entry.text]
 		elif entry.kind == "script" and str(entry.file) == compiled.path:
+			if "Nonexistent function 'new'" in entry.text and not parse_error.is_empty():
+				return {"_error": parse_error}
 			return {"_error": failure % [_source_line(compiled, int(entry.line)), entry.text]}
 	if not output.is_empty():
 		result.output = output.left(MAX_OUTPUT)
@@ -275,7 +280,7 @@ static func _execute(
 ## that called it (mapped back through `compiled`). Entries with no script on the stack come from the
 ## engine's own work (rendering, the editor) and are left out.
 static func _errors(entries: Array, compiled: Dictionary = {}) -> Array:
-	var out: Array = []
+	var counts := {}
 	for entry: Dictionary in entries:
 		if entry.kind == "out" or entry.kind == "stderr":
 			continue
@@ -305,7 +310,11 @@ static func _errors(entries: Array, compiled: Dictionary = {}) -> Array:
 			)
 			at = own.trim_prefix("snippet ") if i == 0 else "%s, called from %s" % [at, own]
 			break
-		out.append(("WARNING: %s (%s)" if entry.kind == "warning" else "%s (%s)") % [text, at])
+		var message := ("WARNING: %s (%s)" if entry.kind == "warning" else "%s (%s)") % [text, at]
+		counts[message] = int(counts.get(message, 0)) + 1
+	var out: Array = []
+	for message: String in counts:
+		out.append(message if counts[message] == 1 else "%s (x%d)" % [message, counts[message]])
 	return out
 
 

@@ -5,6 +5,7 @@ extends RefCounted
 
 const Value := preload("res://addons/godot_mcp/core/value.gd")
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
+const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
 
 const PATH := "res://addons/godot_mcp/editor/content/props.gd"
 
@@ -166,6 +167,9 @@ static func plan(ctx: McpContext, target: Object, values: Dictionary, label: Str
 		var parsed := _parse(ctx, obj, prop, values[key])
 		if parsed.has("_error"):
 			return ctx.err("%s: %s" % [key, parsed._error])
+		var rejected := Common.check_export(ctx, obj, prop, parsed.value)
+		if not rejected.is_empty():
+			return rejected
 		if parsed.get("new", false):
 			created["%d:%s" % [obj.get_instance_id(), prop]] = parsed.value
 		if created.values().has(obj):

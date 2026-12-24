@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
-import { checkScripts, report } from "../lsp/validate.ts";
+import { checkScripts, refreshFields, report } from "../lsp/validate.ts";
 import { codeMask, outline, scriptTemplate, stubBody, type Template } from "./gdscript.ts";
 import { patchMany, patchText } from "./patch.ts";
 import { folderOf, groupRefs, joinRes, ProjectIndex, usesObject } from "./refs.ts";
@@ -135,9 +135,25 @@ export async function patchFiles(
 async function checkPatched(ctx: Ctx, paths: string[]) {
   const scripts = paths.filter((p) => p.endsWith(".gd")).map((p) => ctx.project.abs(p));
   if (!scripts.length) return {};
-  const { problems } = await checkScripts(ctx, scripts);
-  const { checked: _checked, ...checks } = report(ctx, scripts, problems);
-  return checks;
+  try {
+    const check = await checkScripts(ctx, scripts);
+    const { checked: _checked, ...checks } = report(ctx, scripts, check.problems);
+    // The editor may still hold the old code of a script without problems. Other scripts are not this patch's.
+    const own = (res: string) => paths.includes(res);
+    const refreshed = refreshFields({
+      ...check,
+      reloaded: [],
+      conflicts: check.conflicts.filter(own),
+      failed: check.failed?.filter(own),
+      script_errors: check.script_errors?.filter((e) => paths.some((p) => e.startsWith(`${p}:`))),
+    });
+    return { ...checks, ...refreshed };
+  } catch (error) {
+    // The files are written by now, so a failure here must not make the call look failed.
+    return {
+      warning: `The patch was written, but the scripts were not checked; run godot_validate scripts on them. (${(error as Error).message})`,
+    };
+  }
 }
 
 /** Where one function sits: its doc comments and annotations, signature and body (0-based lines). */

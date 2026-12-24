@@ -36,6 +36,7 @@ func methods() -> Dictionary:
 		"input.wheel": wheel,
 		"input.text": text,
 		"input.release": release_all,
+		"input.settle": settle,
 		"input.locate": locate,
 		"input.find": find,
 		"input.block": block,
@@ -320,6 +321,13 @@ func release_all(_p: Dictionary) -> Variant:
 	var released := _holds.release_all()
 	await _frames(1)
 	return {"released": released}
+
+
+## Answers once the game has read the desktop input sent before this call. Godot reads it at the start
+## of a frame, and this call can arrive later in the same frame.
+func settle(_p: Dictionary) -> Variant:
+	await _frames(1)
+	return {"settled": true}
 
 
 ## Window pixel position of a viewport point, a node's center or the Control showing `text`, plus

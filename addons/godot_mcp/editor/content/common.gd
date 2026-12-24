@@ -179,6 +179,28 @@ static func build(ctx: Object, spec: Dictionary) -> Variant:
 	return made
 
 
+## A non-tool script's editor placeholder can silently discard a valid export. Probe it before
+## opening an undo action. Never run a real setter twice or reject its normalization.
+static func check_export(ctx: Object, obj: Object, prop: String, value: Variant) -> Dictionary:
+	var script: Script = obj.get_script()
+	if script == null or script.is_tool() or not Engine.is_editor_hint():
+		return {}
+	if not script.get_script_property_list().any(
+		func(info: Dictionary) -> bool: return info.name == prop
+	):
+		return {}
+	var old: Variant = obj.get(prop)
+	obj.set(prop, value)
+	var actual: Variant = obj.get(prop)
+	obj.set(prop, old)
+	if typeof(actual) != typeof(value) or actual != value:
+		return ctx.err(
+			"Godot dropped %s on %s; declare the typed export without an initializer and retry."
+			% [prop, script.resource_path]
+		)
+	return {}
+
+
 ## Sets a property immediately (on objects not yet in the editor). Returns null or an error.
 static func set_now(ctx: Object, obj: Object, prop: String, raw: Variant) -> Variant:
 	var checked: Dictionary = ctx.check_script(obj)
@@ -191,6 +213,9 @@ static func set_now(ctx: Object, obj: Object, prop: String, raw: Variant) -> Var
 	var parsed := value_for(ctx, obj, prop, raw)
 	if ctx.is_err(parsed):
 		return parsed
+	var rejected := check_export(ctx, obj, prop, parsed.value)
+	if not rejected.is_empty():
+		return rejected
 	obj.set(prop, parsed.value)
 	return null
 
@@ -208,6 +233,9 @@ static func parse_values(ctx: Object, obj: Object, values: Dictionary, label: St
 		var parsed := value_for(ctx, obj, prop, values[key])
 		if ctx.is_err(parsed):
 			return ctx.err("%s:%s: %s" % [label, prop, parsed._error])
+		var rejected := check_export(ctx, obj, prop, parsed.value)
+		if not rejected.is_empty():
+			return rejected
 		out[prop] = parsed.value
 	return out
 

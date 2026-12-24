@@ -332,13 +332,13 @@ func redo(_p: Dictionary) -> Variant:
 ## Scans the filesystem and waits until the scan, the imports it starts and the script-class
 ## update are done (10 quiet frames), after reloading scripts changed on disk. Imports run after
 ## the scan reports done, so waiting for the scan alone returned before new assets could load.
-func rescan(_p: Dictionary) -> Variant:
+func rescan(p: Dictionary) -> Variant:
 	var fs := EditorInterface.get_resource_filesystem()
 	var tree := ctx.plugin.get_tree()
 	var imported: Array = []
 	var on_imported := func(paths: PackedStringArray) -> void: imported.append_array(Array(paths))
 	fs.resources_reimported.connect(on_imported)
-	var refreshed: Dictionary = await ctx.server.methods["files.refresh"].call({})
+	var refreshed: Dictionary = await ctx.server.methods["files.refresh"].call(p)
 	fs.scan()
 	var quiet := 0
 	var seen := -1
@@ -357,6 +357,8 @@ func rescan(_p: Dictionary) -> Variant:
 		out.reloaded = refreshed.reloaded
 	if not refreshed.failed.is_empty():
 		out.failed_scripts = refreshed.failed
+		if not refreshed.script_errors.is_empty():
+			out.script_errors = refreshed.script_errors
 	if not refreshed.conflicts.is_empty():
 		out.conflicts = refreshed.conflicts
 	var failed := _failed_imports(fs.get_filesystem())

@@ -153,14 +153,14 @@ async function startWorker(ctx: Ctx): Promise<ChildProcess> {
 /**
  * Sends the on-disk text of files the server has not seen in that state (didOpen/didChange), so
  * its index matches the disk after edits. With `force`, every file is sent and its fresh
- * diagnostics are returned.
+ * diagnostics are returned. `skipped` collects the files without diagnostics and the reason.
  */
 export async function syncFiles(
   ctx: Ctx,
   client: LspClient,
   absPaths: string[],
   force = false,
-  skipped: string[] = [],
+  skipped = new Map<string, string>(),
 ): Promise<Map<string, LspDiagnostic[]>> {
   const s = state(ctx);
   const out = new Map<string, LspDiagnostic[]>();
@@ -169,6 +169,7 @@ export async function syncFiles(
     try {
       text = readFileSync(abs, "utf8");
     } catch {
+      skipped.set(abs, "the file could not be read; check that it exists and is readable");
       continue;
     }
     if (!force && s.sent.get(abs) === text) continue;
@@ -181,7 +182,7 @@ export async function syncFiles(
       try {
         out.set(abs, await client.sync(abs, text));
       } catch {
-        skipped.push(abs);
+        skipped.set(abs, "the language server published no diagnostics for it; validate it alone with path to retry");
       }
     }
   }

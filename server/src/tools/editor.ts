@@ -4,6 +4,7 @@ import { z } from "zod";
 import { editorEdit, savingScenes, sceneOrCurrent } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
 import { startEditor, stopEditor } from "../editor/launch.ts";
+import { scriptClasses } from "../lsp/connect.ts";
 import { conflictWarning } from "../lsp/validate.ts";
 import { groupRepeats } from "../game/repeats.ts";
 import { capped } from "../project/fs_helpers.ts";
@@ -83,7 +84,7 @@ export default defineTool({
       },
     },
     wait: {
-      desc: 'Wait up to 45 s for the last call that answered "running" and return its result, or say that it still runs. If Godot hangs, stop {force: true} ends the work.',
+      desc: 'Wait up to 45 s for the last call that answered "running" and return its result, or say that it still runs. For a refused call, retry after the blocking work finishes.',
       params: {},
       run: () => queue.wait(),
     },
@@ -184,12 +185,16 @@ export default defineTool({
     },
     redo: { params: {}, desc: "Redo the next action; returns its name.", editor: "editor.redo" },
     rescan: {
-      desc: "Rescan the filesystem: reload scripts changed on disk, then wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed_scripts that could not reload; conflicts: scripts changed both on disk and in the script editor. For scripts alone godot_validate is enough.",
+      desc: "Rescan the filesystem: register new classes, reload changed scripts and wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed_scripts that could not reload; conflicts: scripts changed both on disk and in the script editor. For scripts alone godot_validate is enough.",
       params: {},
       long: true,
       run: async (_a, ctx) => {
         await touchStaleUidOwners(ctx);
-        const result = await ctx.editor.call<Record<string, unknown>>("editor.rescan", {}, Infinity);
+        const result = await ctx.editor.call<Record<string, unknown>>(
+          "editor.rescan",
+          { classes: scriptClasses(ctx) },
+          Infinity,
+        );
         // Changed outside the server since the editor connected or the last rescan, and not loaded.
         const listed = new Set(
           [result.reloaded, result.imported, result.conflicts, result.failed_scripts].flatMap((list) =>

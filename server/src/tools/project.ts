@@ -1,5 +1,6 @@
 import { z } from "zod";
 import * as s from "../project/settings.ts";
+import { switchProject } from "./queue.ts";
 import { defineTool } from "./registry.ts";
 
 const value = z.unknown().describe("JSON value or GDScript literal text; null erases");
@@ -15,7 +16,7 @@ export default defineTool({
       params: { path: z.string().describe("folder with project.godot") },
       // Work still running would go on in the new project, so both switches wait for it.
       long: true,
-      run: async ({ path }, ctx) => s.openProject(ctx, path),
+      run: async ({ path }, ctx) => switchProject(() => s.openProject(ctx, path)),
     },
     create: {
       desc: "Create a new project folder with the addon installed, and switch to it.",
@@ -27,7 +28,7 @@ export default defineTool({
       },
       example: { path: "/home/me/games/new_game", renderer: "gl_compatibility", main_scene: "Node2D" },
       long: true,
-      run: async (a, ctx) => s.createProject(ctx, a.path, a.name, a.renderer, a.main_scene),
+      run: async (a, ctx) => switchProject(() => s.createProject(ctx, a.path, a.name, a.renderer, a.main_scene)),
     },
     info: {
       desc: "Name, main scene, engine version, renderer, autoloads, plugins, counts.",

@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Ctx } from "../context.ts";
+import { callScope, type Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { parseGodotJson, stripAnsi } from "../godot-text.ts";
-import { runToEnd } from "../procs.ts";
+import { runToEnd, stopChild } from "../procs.ts";
 import { capped } from "../project/fs_helpers.ts";
 import { sourceChangedSince, sourceTimes } from "../project/mtimes.ts";
 import { parseBuiltinLog } from "../testing/run.ts";
@@ -32,6 +32,8 @@ export async function execHeadless(ctx: Ctx, a: HeadlessArgs): Promise<Record<st
   mkdirSync(ctx.project.mcpDir, { recursive: true });
   const params = join(ctx.project.mcpDir, `exec-${id}.json`);
   writeFileSync(params, JSON.stringify({ id, file: a.file, code: a.code }), { flag: "wx" });
+  const signal = callScope.getStore()?.signal;
+  let cancel: (() => void) | undefined;
   const run = await runToEnd(
     bin,
     ["--headless", "--path", ctx.project.root, "-s", `res://${ENTRY}`, "--", ...(a.args ?? [])],
@@ -39,8 +41,17 @@ export async function execHeadless(ctx: Ctx, a: HeadlessArgs): Promise<Record<st
       cwd: ctx.project.root,
       env: { ...process.env, ...a.env, GODOT_MCP_WORKER: "1", GODOT_MCP_EXEC: params },
       timeoutMs: a.timeoutMs,
+      onSpawn: (child) => {
+        cancel = () => void stopChild(child);
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener("abort", cancel, { once: true });
+      },
     },
-  ).finally(() => rmSync(params, { force: true }));
+  ).finally(() => {
+    if (cancel) signal?.removeEventListener("abort", cancel);
+    rmSync(params, { force: true });
+  });
+  if (signal?.aborted) fail("The headless call was cancelled; check for partial writes before retrying.");
   if (run.timedOut)
     fail(
       `The snippet did not finish within ${Math.round(a.timeoutMs / 1000)} s; raise timeout or check for a loop waiting on input.`,

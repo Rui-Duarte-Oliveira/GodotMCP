@@ -372,6 +372,9 @@ func _plan(root: Node, p: Dictionary) -> Dictionary:
 			skipped.append("%s: %s" % [ctx.rel(root, n), parsed._error])
 			continue
 		if not _same(n.get_indexed(NodePath(prop)), parsed.value):
+			var rejected := Common.check_export(ctx, n, prop, parsed.value)
+			if not rejected.is_empty():
+				return rejected
 			edits.append([n, parsed.value])
 	var paths: Array = []
 	for edit in edits:
@@ -394,6 +397,9 @@ func _apply(root: Node, n: Node, prop: String, value: Variant, verb: String) -> 
 	var old: Variant = n.get_indexed(path)
 	if _same(old, value):
 		return {"changed": []}
+	var rejected := Common.check_export(ctx, n, prop, value)
+	if not rejected.is_empty():
+		return rejected
 	# Methods rather than properties: property ops resolve paths against the action context,
 	# which breaks when the same batch also adds or removes nodes.
 	var ur := ctx.begin("%s %s" % [verb, label], root)
@@ -445,6 +451,7 @@ func _parse_value(n: Node, prop: String, info: Dictionary, raw: Variant) -> Dict
 	var parsed: Dictionary = Common.value_for(ctx, n, prop, raw)
 	if (
 		parsed.has("_error")
+		and not parsed.has("_resource")
 		and info.type == TYPE_OBJECT
 		and info.hint == PROPERTY_HINT_RESOURCE_TYPE
 	):

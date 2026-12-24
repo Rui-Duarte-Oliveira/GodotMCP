@@ -56,9 +56,10 @@ export default defineTool({
           .describe("[{path, search, replace}, …] applied in order, instead of path; same file edits see earlier ones"),
       },
       example: {
-        path: "res://player.gd",
-        search: "@export var speed: float = 200.0",
-        replace: "@export var speed: float = 260.0",
+        edits: [
+          { path: "res://player.gd", search: "var lives: int = 3", replace: "var lives: int = 5" },
+          { path: "res://hud.gd", search: "show_lives(3)", replace: "show_lives(5)" },
+        ],
       },
       edits: true,
       run: async ({ edits, ...a }, ctx) => {

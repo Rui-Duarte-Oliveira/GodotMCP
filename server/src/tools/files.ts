@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fail } from "../errors.ts";
 import { pathList } from "../project/deps.ts";
 import { copyFrom } from "../project/copy_from.ts";
 import * as f from "../project/fileops.ts";
@@ -52,10 +53,19 @@ export default defineTool({
     },
     move: {
       desc: "Move or rename a file or folder with its sidecars and rewrite res:// references as one change. Keeps UIDs, reopens saved scenes at their new paths (4.5+) and refuses unsaved scenes.",
-      params: { path: z.string(), to: z.string().describe("new path, or an existing folder") },
+      params: {
+        path: z.string().optional().describe("source path (or use from)"),
+        from: z.string().optional().describe("alias for path"),
+        to: z.string().describe("new path, or an existing folder"),
+      },
       example: { path: "res://player.gd", to: "res://actors/player.gd" },
       edits: true,
-      run: async (a, ctx) => f.move(ctx, a.path, a.to),
+      run: async ({ path, from, to }, ctx) => {
+        const source = path ?? from;
+        if (source === undefined || (path !== undefined && from !== undefined))
+          fail("Pass exactly one source for move, either path or from.");
+        return f.move(ctx, source, to);
+      },
     },
     delete: {
       desc: "Delete files (with sidecars) and folders as one change; refused while something outside them references them, unless force.",

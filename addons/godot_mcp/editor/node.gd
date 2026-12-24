@@ -3,6 +3,7 @@ extends RefCounted
 ## Structural node edits in the edited scene: add, delete, duplicate, rename, reparent, move,
 ## groups, metadata, script, owner, editable children and unique names. Each is one undo action.
 
+const McpScriptErrors := preload("res://addons/godot_mcp/editor/content/script_errors.gd")
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 
 var ctx: McpContext
@@ -23,8 +24,11 @@ static func make_node(type: String) -> Variant:
 			'Unknown node type "%s"; use a Godot class like Node2D or a class_name from your scripts.'
 			% type
 		)
+	var start := McpScriptErrors.cursor()
 	var script: Script = load(path)
-	var base := script.get_instance_base_type()
+	var base := script.get_instance_base_type() if script != null else &""
+	if base.is_empty():
+		return McpScriptErrors.invalid_base(path, start)
 	if not ClassDB.is_parent_class(base, "Node"):
 		return "%s (%s) does not extend Node." % [type, path]
 	var node: Node = ClassDB.instantiate(base)
@@ -522,10 +526,13 @@ func _load_script(file: String, n: Node, label: String) -> Variant:
 	file = ctx.normalize_path(file)
 	if not ResourceLoader.exists(file):
 		return ctx.err("Script %s does not exist; create it with godot_script first." % file)
+	var start := McpScriptErrors.cursor()
 	var loaded: Resource = load(file)
 	if not loaded is Script:
 		return ctx.err("%s is not a script." % file)
 	var base := (loaded as Script).get_instance_base_type()
+	if base.is_empty():
+		return ctx.err(McpScriptErrors.invalid_base(file, start))
 	if not n.is_class(base):
 		return ctx.err("%s extends %s, but %s is a %s." % [file, base, label, n.get_class()])
 	return loaded

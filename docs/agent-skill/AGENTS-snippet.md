@@ -3,6 +3,9 @@
 Start with `godot_status {action: "get"}`. Check the project and editor before changing anything.
 Use `godot_help {tool}` for the available actions and their parameters.
 
+- Coordinate concurrent work. Assign one writer per file, scene and game run. A scene save
+  or Play can also write loaded resources and open scripts. Wait for overlapping writes to
+  finish and read the result again before editing. Give parallel jobs separate output paths.
 - Use the `godot_*` tools for every project change and run. If no tool covers
   a job, name the missing action before going outside the tools and in your final report.
 - **Do not edit Godot's files as text.** `.tscn`, `.tres`, `.import`, `.uid`, `project.godot` and

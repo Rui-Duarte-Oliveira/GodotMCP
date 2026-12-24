@@ -64,10 +64,16 @@ export default defineTool({
       "set",
       'Set a property using a literal, enum name, resource or node path. Checks the script and inherited exports first. Use "position:x" for a component. An empty changed list means the value already matched.',
       { node, property: z.string(), value },
-      { node: "Player", property: "position", value: "Vector2(100, 50)" },
+      {
+        node: "Player",
+        ops: [
+          { property: "position", value: "Vector2(100, 50)" },
+          { property: "visible", value: true },
+        ],
+      },
     ),
     set_many: {
-      desc: "Set property on every node matching type/name/group/path (script path or class_name). scene may be a glob or comma list: open scenes edit live, closed files are rewritten; dry_run (default true then) previews. On Godot 4.4 open binary scenes with a UID first.",
+      desc: "For one node with several edits use set with ops. Set property on every node matching type/name/group/path (script path or class_name). scene may be a glob or comma list: open scenes edit live, closed files are rewritten; dry_run (default true then) previews. On Godot 4.4 open binary scenes with a UID first.",
       params: {
         scene: z
           .string()

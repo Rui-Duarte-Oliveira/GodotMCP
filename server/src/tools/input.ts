@@ -272,7 +272,7 @@ export default defineTool({
           await desktop(ctx).mouse(pid, at, "left", "tap");
         }
         const located = await locate(ctx, { run: args.run });
-        await desktop(ctx).text(located.pid, args.text);
+        await desktop(ctx).text(located.pid, args.text, () => ctx.runs.call(args.run, "input.settle", {}, 10000));
         return { typed: [...args.text].length };
       }),
     },

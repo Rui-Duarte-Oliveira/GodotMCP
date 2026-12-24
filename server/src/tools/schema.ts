@@ -101,10 +101,16 @@ function stripNoise(node: unknown): unknown {
 
 export function description(tool: Tool): string {
   if (tool.direct) return tool.summary;
-  const batch = Object.values(tool.actions).some((a) => a.editor && a.edits)
-    ? " Many edits in one call: ops [{action, …}]; action, scene, node etc. beside ops apply to each."
+  const batch: string[] = [];
+  const single: string[] = [];
+  for (const [name, action] of Object.entries(tool.actions)) {
+    (action.editor && action.edits ? batch : single).push(name);
+  }
+  const actions = single.length ? ` Actions: ${single.join(", ")}.` : "";
+  const edits = batch.length
+    ? ` Batchable actions: ${batch.join(", ")}. Use ops [{action, …}] with shared params beside ops.`
     : "";
-  return `${tool.summary} Actions: ${Object.keys(tool.actions).join(", ")}. Params per action: godot_help.${batch}`;
+  return `${tool.summary}${actions}${edits} Params per action: godot_help.`;
 }
 
 /** Full per-action docs for godot_help. */

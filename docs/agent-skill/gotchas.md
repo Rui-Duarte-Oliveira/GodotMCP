@@ -17,8 +17,8 @@ behaves unexpectedly.
   ended (a crash comes with its last output).
 - **An answer with `running`.** The work goes on in Godot. Collect its result with
   `godot_editor {action: "wait"}`, which also gives the error if it fails. The next long call
-  drops an uncollected result and only warns if it was an error. If Godot hangs, `godot_editor {action: "stop", force: true}`
-  ends the work.
+  drops an uncollected result and only warns if it was an error. For a refused edit, retry later.
+  Closing the editor cannot cancel a headless snippet. Cancel that request in your client.
 - **Imports after copies.** With a running editor, `godot_files` `copy_from` waits for import.
   Check `failed_imports`. Use `godot_import reimport` for new or existing assets even without
   an editor. Check `failed` for partial success. Use `get` for the available option labels.
@@ -33,6 +33,11 @@ behaves unexpectedly.
   focus while it starts.
 
 ## Values
+
+- **Dropped packed arrays.** The editor can discard assignments to a non-`@tool` script's
+  `@export var codes: PackedStringArray = []`. Declare `@export var codes: PackedStringArray`
+  without the initializer. An explicit `PackedStringArray()` also works but can add a redundant
+  `codes = null` to saved files.
 
 - **Text properties** (String, StringName, NodePath) take plain text or one literal: `&"JOIN"`,
   `"JOIN"` and `JOIN` all store JOIN. Text that must keep its quotes needs escaping.
@@ -69,7 +74,8 @@ behaves unexpectedly.
   A property is renamed from its declaring script; receivers of unknown type are listed, not
   changed.
 - **Nodes built in `godot_exec` need an `owner`** to be saved with the scene. Editor runs list
-  the scenes they saved with their node count: a scene saved with 1 node lost its children.
+  scenes under `changed` with their node counts. Check for missing children. Changes can also
+  come from other writers. Read the file again before editing it.
 
 ## Sessions and revert
 
@@ -176,22 +182,28 @@ behaves unexpectedly.
 
 ## Tests
 
+- **Parallel tests.** Each run gets a separate report folder and temporary Godot user data
+  directory on Windows and Linux. macOS uses a temporary HOME where supported. The project,
+  import cache, files written under `res://` and any absolute paths remain shared.
+
 - **`godot_test run` can pass with a red CI.** `exit_code` and `warning` appear when the runner
   exited non-zero although no test failed; GdUnit4 exits 101 when tests leave orphan nodes
   (`orphans: N`). Free them, or a CI run fails.
-- **String diffs** in GdUnit4 messages mark `[-…-]` for characters only in the expected value and
-  `{+…+}` for characters only in the actual one: `'' vs 'queued'` reads `but was '[-queued-]'`.
+- **GdUnit4 strings.** Short comparisons show both values. Longer diffs mark `[-…-]` for
+  characters only in the expected value and `{+…+}` for characters only in the actual one.
 - **Printed output** from a failing test appears in `output` for all three runners.
 - **Repeated runs.** Use `repeat: N` to find tests that fail intermittently (`flaky`). Check
-  `failed_runs` and `failed_runs_detail` even if the last run passed or the first timed out
+  `passed_per_run`, `failed_runs` and `failed_runs_detail` even if the last run passed or the first timed out
   before reporting any tests. A timeout stops the repeats. See `notes` for skipped runs.
 
 ## Running and play-testing
 
-- **`godot_run` `start`** returns once the current scene has run `_ready`. `replace: true` stops
-  the previous run first.
+- **`godot_run` `start`** reports `ready` when the runtime helper connects. Check
+  `startup_errors` and `first_error` for errors observed by then. Later errors appear in
+  `godot_logs`. `replace: true` stops the previous run first.
 - **Command-line runs.** With `until_exit: true`, check `exit_code` even when the tool succeeds.
-  `output` holds the last 100 lines. Page through the rest with `godot_logs` `read` and `run`.
+  `output` holds up to 100 lines: early errors and the last lines, with repeats folded. Page
+  through the rest with `godot_logs` `read` and `run`.
 - **Engine options in `args`** (`--resolution`, `--max-fps`, …) reach only the game. Start with
   `mode: "process"` and set the window, VSync or frame cap in `godot_exec`, for example
   `DisplayServer.window_set_size(Vector2i(1920, 1080))`.

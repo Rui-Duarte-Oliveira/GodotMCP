@@ -10,15 +10,23 @@ var ctx: McpContext
 # Each file has its own saved position, even when several share one undo action.
 var _edits := {}
 var _next_edit := 0
+# A reload between editor.cached_files and resource.matching_files can make another
+# writer's file match the cache. Track these paths separately for each saving client.
+var _before_reload := {}
+var _peer := 0
 
 
 func setup() -> void:
+	ctx.server.request_started.connect(_begin_request)
+	ctx.server.agent_disconnected.connect(_forget)
 	ctx.plugin.resource_saved.connect(_on_saved)
 	EditorInterface.get_resource_filesystem().resources_reload.connect(_on_reload)
 	ctx.plugin.scene_saved.connect(_after_scene_save, CONNECT_DEFERRED)
 
 
 func teardown() -> void:
+	ctx.server.request_started.disconnect(_begin_request)
+	ctx.server.agent_disconnected.disconnect(_forget)
 	ctx.plugin.resource_saved.disconnect(_on_saved)
 	EditorInterface.get_resource_filesystem().resources_reload.disconnect(_on_reload)
 	ctx.plugin.scene_saved.disconnect(_after_scene_save)
@@ -77,11 +85,12 @@ func _set_edit(path: String, edit: int, saves: bool) -> void:
 ## properties back without changing the file or the undo position.
 func _on_reload(paths: PackedStringArray) -> void:
 	for path in paths:
+		_note_reload(path)
 		if not _edits.has(path):
 			continue
 		var state: Dictionary = _edits[path]
 		if state.current == state.saved:
-			reloaded({"path": path})
+			state.disk = FileAccess.get_sha256(path)
 		elif state.has("values") and ResourceLoader.has_cached(path):
 			var res: Resource = load(path)
 			for key in state.values:
@@ -107,6 +116,41 @@ func _after_scene_save(_scene: String) -> void:
 		var digest := _matching_hash(path, live)
 		if not digest.is_empty():
 			_on_saved(live, digest)
+
+
+func _begin_request(peer: int, method: String) -> void:
+	_peer = peer
+	if method == "editor.cached_files":
+		_before_reload[peer] = {}
+
+
+func _forget(peer: int) -> void:
+	_before_reload.erase(peer)
+
+
+func _note_reload(path: String, digest: String = "") -> void:
+	for paths: Dictionary in _before_reload.values():
+		if not paths.has(path):
+			paths[path] = digest
+
+
+## Only acknowledge additional writes if the cached object agrees with the file on disk.
+func matching_files(p: Dictionary) -> Dictionary:
+	var matches := {}
+	var prior: Dictionary = _before_reload.get(_peer, {})
+	_before_reload.erase(_peer)
+	if p.paths.is_empty():
+		return matches
+	var scenes: Dictionary = ctx.server.methods["files.saved"].call({"hashes": true})
+	for path: String in p.paths:
+		if path.get_extension() in ["tscn", "scn"]:
+			if scenes.has(path):
+				matches[path] = scenes[path]
+		elif prior.has(path):
+			matches[path] = prior[path]
+		elif ResourceLoader.has_cached(path):
+			matches[path] = _matching_hash(path, load(path))
+	return matches
 
 
 func _matching_hash(path: String, live: Resource) -> String:
@@ -158,9 +202,14 @@ func check_save(p: Dictionary) -> Dictionary:
 	return {}
 
 
-func reloaded(p: Dictionary) -> void:
-	if _edits.has(p.path):
-		_edits[p.path].disk = FileAccess.get_sha256(p.path)
+func refresh(p: Dictionary) -> void:
+	var path := str(p.path)
+	# A worker's scan may include a genuine scene save. Compare before replacing the cache.
+	if not _before_reload.is_empty() and path.get_extension() in ["tres", "res"]:
+		_note_reload(path, _matching_hash(path, load(path)))
+	ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	if _edits.has(path):
+		_edits[path].disk = FileAccess.get_sha256(path)
 
 
 ## A new resource of `type` (built-in class or class_name) with `values` set. Shared with the
@@ -181,10 +230,11 @@ func methods() -> Dictionary:
 		"resource.prepare_quit": prepare_quit,
 		"resource.track_edit": track_edit,
 		"resource.mark_saved": mark_saved,
+		"resource.matching_files": matching_files,
 		"resource.unsaved": unsaved,
 		"resource.conflicts": conflicts,
 		"resource.check_save": check_save,
-		"resource.reloaded": reloaded,
+		"resource.refresh": refresh,
 		"resource.read": read,
 		"resource.create": create,
 		"resource.edit": edit,
@@ -208,6 +258,7 @@ func read(p: Dictionary) -> Variant:
 				return ctx.err(
 					"%s has live changes; save them first or pass discard: true." % path
 				)
+		_note_reload(path)
 		var fresh := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
 		if fresh == null:
 			return ctx.err("Cannot reload %s; check the Output panel." % path)

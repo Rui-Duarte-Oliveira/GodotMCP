@@ -52,13 +52,7 @@ Thumbs.db
 [Dd]esktop.ini
 .DS_Store
 
-# Claude Code personal overrides
-.claude/settings.local.json
-
 # Editors / IDEs
 .vs/
 .vscode/
 .idea/
-terminals/
-mcps/vercel
-mcps/tasks

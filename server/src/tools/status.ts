@@ -4,7 +4,7 @@ import { addonNote, addonState } from "../project/install.ts";
 import { versionAtLeast } from "../config.ts";
 import { readCommands } from "../game/commands.ts";
 import { VERSION } from "../version.ts";
-import { queue } from "./queue.ts";
+import { queue, executing } from "./queue.ts";
 import { defineTool } from "./registry.ts";
 
 export default defineTool({
@@ -51,6 +51,8 @@ export default defineTool({
         const note = addon.files ? addonNote(ctx.project.root, info) : undefined;
         if (note) out.addon = note;
         if (queue.running) out.running = queue.running;
+        const code = executing();
+        if (code.length) out.executing = capped(code, 10);
         // The developer's open editor is found by itself: connect now so the answer is the real state.
         if (info && !ctx.editor.connected) await ctx.editor.connect().catch(() => undefined);
         if (info) {

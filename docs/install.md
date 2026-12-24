@@ -15,13 +15,13 @@ Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Ol
 folder of your own:
 
 ```bash
-mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.0-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
+mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.1-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
 ```
 
 On macOS, use the `macos-arm64` archive in that command.
 
 ```powershell
-Expand-Archive godot-mcp-3.3.0-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
+Expand-Archive godot-mcp-3.3.1-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
 ```
 
 The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `INSTALL.md` (a short version of

@@ -4,13 +4,24 @@
  * GUT and GdUnit4 write JUnit XML; the built-in runner prints markers that are paired with the errors
  * Godot logs in between. Their consoles add printed output, GdUnit's diffs and orphans.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
-import type { Ctx } from "../context.ts";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { basename, join } from "node:path";
+import { log, type Ctx } from "../context.ts";
 import { IMPORT_LIMIT_MS } from "../editor/launch.ts";
 import { fail, ToolError } from "../errors.ts";
 import { stripAnsi as strip } from "../godot-text.ts";
 import { runToEnd, type RunResult } from "../procs.ts";
+import { DAY } from "../project/storage.ts";
 import { BUILTIN_RUNNER, discover, GDUNIT_CLI, GUT_CLI, gutConfig, testDirs, type Framework } from "./discover.ts";
 import {
   aggregateRuns,
@@ -170,11 +181,17 @@ async function ensureImported(ctx: Ctx): Promise<void> {
   });
 }
 
-function workDir(ctx: Ctx, name: string): string {
-  const dir = join(ctx.project.mcpDir, "test", name);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  return dir;
+// GdUnit clears user://tmp after every suite. Report directories alone cannot isolate it.
+function testEnv(dir: string): NodeJS.ProcessEnv {
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const paths =
+    process.platform === "win32"
+      ? { APPDATA: home, LOCALAPPDATA: home }
+      : process.platform === "darwin"
+        ? { HOME: home }
+        : { XDG_DATA_HOME: home, XDG_CACHE_HOME: home, XDG_CONFIG_HOME: home };
+  return { ...process.env, ...paths };
 }
 
 function tail(result: RunResult, n = 6): string {
@@ -196,9 +213,16 @@ function lastStarted(output: string, framework: Framework): string | undefined {
   return scripts && test ? `${scripts[1]}::${test[1]}` : undefined;
 }
 
-async function runProcess(ctx: Ctx, args: string[], timeoutS: number, framework: Framework): Promise<RunResult> {
+async function runProcess(
+  ctx: Ctx,
+  args: string[],
+  timeoutS: number,
+  framework: Framework,
+  dir: string,
+): Promise<RunResult> {
   const result = await runToEnd(ctx.godotBin(), ["--headless", "--path", ctx.project.root, ...args], {
     cwd: ctx.project.root,
+    env: testEnv(dir),
     timeoutMs: timeoutS * 1000,
   });
   if (result.timedOut) {
@@ -218,8 +242,8 @@ function withOutput(results: TestResult[], output: Map<string, string[]>): TestR
   });
 }
 
-async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run> {
-  const out = join(workDir(ctx, "gut"), "results.xml");
+async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): Promise<Run> {
+  const out = join(dir, "results.xml");
   const cli = ["-s", `res://${GUT_CLI}`, "-gexit", "-gdisable_colors", `-gjunit_xml_file=${out}`];
   if (args.path && statSync(ctx.project.abs(args.path)).isDirectory())
     cli.push("-gconfig=", `-gdir=${args.path}`, "-ginclude_subdirs");
@@ -230,7 +254,7 @@ async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run> {
     cli.push("-gconfig=", `-gdir=${dirs.map((d) => `res://${d}`).join(",")}`, "-ginclude_subdirs");
   }
   if (args.name) cli.push(`-gunit_test_name=${args.name}`);
-  const result = await runProcess(ctx, cli, timeoutS, "gut");
+  const result = await runProcess(ctx, cli, timeoutS, "gut", dir);
   if (!existsSync(out)) throw new RunCrash(`GUT did not write results (exit code ${result.code}): ${tail(result)}`);
   const parsed = parseJunit(readFileSync(out, "utf8"), (tag) => `res://${attr(tag, "name") ?? "?"}`);
   // -gunit_test_name matches substrings; GUT reports the others as pending, so drop them.
@@ -240,9 +264,8 @@ async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run> {
   return { results, notes: [], ...(warning ? { exitCode: result.code!, warning } : {}) };
 }
 
-async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run> {
-  workDir(ctx, "gdunit");
-  const reportDir = ".godot/mcp/test/gdunit";
+async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): Promise<Run> {
+  const reportDir = `.godot/mcp/test/${basename(dir)}`;
   const cli = ["-s", `res://${GDUNIT_CLI}`, "--ignoreHeadlessMode", "-c", "-rd", reportDir, "-rc", "1"];
   const files = discover(ctx.project.root, "gdunit");
   let targets = args.path ? [args.path] : testDirs(ctx.project.root).map((d) => `res://${d}`);
@@ -262,8 +285,7 @@ async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run
   }
   if (!targets.length) fail("No res://test or res://tests folder; pass `path`.");
   for (const t of targets) cli.push("-a", t);
-  const result = await runProcess(ctx, cli, timeoutS, "gdunit");
-  const dir = join(ctx.project.root, reportDir);
+  const result = await runProcess(ctx, cli, timeoutS, "gdunit", dir);
   const reports = existsSync(dir) ? readdirSync(dir).filter((d) => d.startsWith("report_")) : [];
   const report = reports.sort().at(-1);
   const xml = report ? join(dir, report, "results.xml") : "";
@@ -289,8 +311,7 @@ async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run
   };
 }
 
-async function runBuiltin(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Run> {
-  const dir = workDir(ctx, "builtin");
+async function runBuiltin(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): Promise<Run> {
   const deadline = Date.now() + timeoutS * 1000;
   const results: TestResult[] = [];
   const notes: string[] = [];
@@ -308,6 +329,7 @@ async function runBuiltin(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Ru
     if (user.length) cli.push("--", ...user);
     const run = await runToEnd(ctx.godotBin(), cli, {
       cwd: ctx.project.root,
+      env: testEnv(dir),
       timeoutMs: Math.max(1000, deadline - Date.now()),
     });
     const text = existsSync(log) ? readFileSync(log, "utf8") : run.stdout + run.stderr;
@@ -335,11 +357,45 @@ async function runBuiltin(ctx: Ctx, args: RunArgs, timeoutS: number): Promise<Ru
   return { results, notes, ...(timedOut ? { timedOut } : {}) };
 }
 
+/**
+ * Removes a run's folder. On Windows a program the tests left running can hold a file in it, which
+ * must not cost the run its results: removeOldRuns takes the folder later.
+ */
+export function removeRun(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    log(`Could not remove ${dir}: ${(error as Error).message}`);
+  }
+}
+
+/**
+ * Run folders that stayed behind. No run lasts a day, so none is in use by another server. Like the
+ * storage cleanup, it deletes nothing through a link, which can lead out of the project.
+ */
+export function removeOldRuns(base: string): void {
+  if (realpathSync(base) !== base) return;
+  for (const name of readdirSync(base)) {
+    const dir = join(base, name);
+    if (!/^(gut|gdunit|builtin)-[A-Za-z0-9]{6}$/.test(name)) continue;
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    if (stat?.isDirectory() && stat.mtimeMs < Date.now() - DAY) removeRun(dir);
+  }
+}
+
 /** Runs the selection once. */
 async function runOnce(ctx: Ctx, framework: Framework, args: RunArgs, timeoutS: number): Promise<Run> {
-  if (framework === "gut") return runGut(ctx, args, timeoutS);
-  if (framework === "gdunit") return runGdunit(ctx, args, timeoutS);
-  return runBuiltin(ctx, args, timeoutS);
+  const base = join(ctx.project.mcpDir, "test");
+  mkdirSync(base, { recursive: true });
+  removeOldRuns(base);
+  const dir = mkdtempSync(join(base, framework + "-"));
+  try {
+    if (framework === "gut") return await runGut(ctx, args, timeoutS, dir);
+    if (framework === "gdunit") return await runGdunit(ctx, args, timeoutS, dir);
+    return await runBuiltin(ctx, args, timeoutS, dir);
+  } finally {
+    removeRun(dir);
+  }
 }
 
 export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): Promise<Record<string, unknown>> {
@@ -402,7 +458,12 @@ export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): P
     failed: failures.length,
     ...(count("skipped") ? { skipped: count("skipped") } : {}),
     seconds,
-    ...(repeat > 1 ? { runs: runs.length } : {}),
+    ...(repeat > 1
+      ? {
+          runs: runs.length,
+          passed_per_run: runs.map((run) => run.results.filter((result) => result.status === "passed").length),
+        }
+      : {}),
     ...(last.exitCode !== undefined ? { exit_code: last.exitCode } : {}),
     ...(last.orphans ? { orphans: last.orphans } : {}),
     ...(warning ? { warning } : {}),

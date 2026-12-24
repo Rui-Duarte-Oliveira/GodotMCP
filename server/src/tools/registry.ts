@@ -2,7 +2,7 @@ import { z } from "zod";
 import { editorEdit } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
 import { ToolError } from "../errors.ts";
-import { queue } from "./queue.ts";
+import { queue, executeCode } from "./queue.ts";
 
 type Handler = (args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>;
 
@@ -21,6 +21,8 @@ export interface Action {
   editor?: string;
   /** True if the action changes the project (counts for pause checks and batching). */
   edits?: boolean;
+  /** Default target for project code. The validated target determines which queue to use. */
+  execution?: "editor" | "game";
   /** True if the action can outlast the client's timeout (an import). It takes its turn among the edits (queue.ts). */
   long?: boolean;
   run?: Handler;
@@ -99,6 +101,11 @@ export async function callTool(tool: Tool, raw: Record<string, unknown>, ctx: Ct
     return runAction(tool, actionName, action, args, ctx);
   };
   const name = `${tool.name} ${actionName}`;
+  if (action.execution) {
+    return executeCode(ctx, name, String(args.target ?? action.execution), args.run as string | undefined, (id) => {
+      return runAction(tool, actionName, action, { ...args, run: id }, ctx);
+    });
+  }
   // The session must not end as idle while the work goes on after the answer.
   if (action.long) return queue.runLong(name, args, () => ctx.session.during(run));
   return action.edits ? queue.run(name, run) : run();

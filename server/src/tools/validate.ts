@@ -88,8 +88,9 @@ export default defineTool({
       },
     },
     changes: {
-      desc: "Check (the project, or path/session) and return only problems new since the last check, and how many were fixed. The first call of a server only takes the baseline (counts).",
+      desc: "Recheck the entire selected scope and compare diagnostics with the last check. Use path or session to limit the work. Shows new problems and how many were fixed. The first call of a server only takes the baseline (counts).",
       params: { ...scope, ignore },
+      example: { path: ["res://player", "res://ui"] },
       run: async (a, ctx) => {
         const r = await checkAll(ctx, a);
         return { ...changes(ctx, r.checked, r.problems), ...r.extra };

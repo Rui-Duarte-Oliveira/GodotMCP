@@ -199,11 +199,21 @@ conflict first because saving a resource can rewrite the scene.
   list of paths or pattern. Godot skips unsupported files unless named explicitly.
   Check `failed` even after a partially successful import.
 - An import, copy, bake or editor start that takes over 45 seconds answers `running` and goes on.
-  Call `godot_editor wait` for its result. Other edits are refused until it is done.
+  Call `godot_editor wait` for its result. Other edits wait up to 45 seconds for their turn.
+- Headless `godot_exec` bypasses the edit queue. Avoid writing files someone else is editing.
+  Direct GDScript writes bypass MCP change checks. Editor and headless snippets report files
+  that changed during execution under `changed`, including outside edits.
+- Game snippets and commands run in order per game. Cancel a headless call in the client to
+  stop its process. Already running editor or game code may continue after cancellation.
 - Without an editor, each `godot_resource create` call starts a fresh Godot process.
   On 4.6+ new resources get a UID immediately.
 
 ### Running and debugging
+
+- `godot_run start` reports `ready` when the runtime helper connects. Check `startup_errors`
+  and `first_error` for startup failures and `godot_logs` for subsequent errors.
+- Each `godot_test` run has a temporary report directory and separate user data where supported.
+  Project files remain shared. With `repeat`, check `passed_per_run` and `failed_runs_detail`.
 
 - `godot_capture screenshot` and scenario screenshots save the full cropped PNG.
   `max` fits the inline preview to 960 pixels by default. Smaller previews still use
@@ -266,16 +276,6 @@ npm run build
 node scripts/check-binary.mjs
 ```
 
-For the full local run on Linux, use a desktop session and the packaged server.
-
-```sh
-node scripts/fetch-godot.mjs
-node scripts/fetch-godot.mjs 4.8,4.7.2,4.6.1 --templates
-node scripts/check-addon.mjs
-GODOT_MCP_BIN=dist/godot-mcp GODOT_E2E_VERSIONS=4.8,4.7.2,4.6.1 npm run test:e2e
-```
-
-`npm run test:e2e` alone uses the TypeScript sources and Godot 4.8.
 The executable and archive are in `dist/`. To run directly from the checkout, use
 `node server/src/main.ts`. The server lives in `server/src/` and the editor and runtime
 plugins live in `addons/godot_mcp/`.

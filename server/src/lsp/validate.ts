@@ -33,25 +33,26 @@ export interface ScriptCheck {
   reloaded: string[];
   /** Scripts with both unsaved editor changes and changes on disk. */
   conflicts: string[];
+  failed?: string[];
+  script_errors?: string[];
 }
 
 /** Parse and type-check scripts through the language server (honours the project's warning levels). */
 export async function checkScripts(ctx: Ctx, paths: string[]): Promise<ScriptCheck> {
   const client = await languageServer(ctx);
-  let fromEditor: { reloaded?: string[]; conflicts?: string[] } = {};
+  let fromEditor: Partial<ScriptCheck> = {};
   if (lspSource(ctx) === "editor") {
     // The editor checks against its loaded scripts and class list; bring both in line with the disk.
-    fromEditor = await ctx.editor
-      .call<typeof fromEditor>("files.refresh", { classes: scriptClasses(ctx) }, 30000)
-      .catch(() => ({}));
+    fromEditor = await ctx.editor.call<typeof fromEditor>("files.refresh", { classes: scriptClasses(ctx) }, 30000);
   }
-  const skipped: string[] = [];
+  const skipped = new Map<string, string>();
   const result = await syncFiles(ctx, client, paths, true, skipped);
-  const out: Problem[] = skipped.map((abs) => ({
+  const out: Problem[] = [...skipped].map(([abs, reason]) => ({
     file: ctx.project.res(abs),
     line: 1,
-    message: "not checked: the language server published no diagnostics for it; validate it alone with path to retry",
-    error: false,
+    message: `not checked: ${reason}`,
+    // Missing diagnostics mean the check failed, even if the script was written.
+    error: true,
   }));
   for (const [abs, diagnostics] of result) {
     for (const d of diagnostics) {
@@ -68,7 +69,7 @@ export async function checkScripts(ctx: Ctx, paths: string[]): Promise<ScriptChe
       });
     }
   }
-  return { problems: out, reloaded: fromEditor.reloaded ?? [], conflicts: fromEditor.conflicts ?? [] };
+  return { ...fromEditor, problems: out, reloaded: fromEditor.reloaded ?? [], conflicts: fromEditor.conflicts ?? [] };
 }
 
 /** The warning for scripts whose unsaved copy in the script editor will overwrite the file. */
@@ -80,6 +81,13 @@ export function conflictWarning(paths: string[]): string {
 /** `reloaded` and `conflicts` (with their warning) of a script check, when there are any. */
 export function refreshFields(check: ScriptCheck): Record<string, unknown> {
   return {
+    ...(check.failed?.length
+      ? {
+          ok: false,
+          failed_scripts: check.failed,
+          ...(check.script_errors?.length ? { script_errors: check.script_errors } : {}),
+        }
+      : {}),
     ...(check.reloaded.length ? { reloaded: check.reloaded } : {}),
     ...(check.conflicts.length
       ? { ok: false, conflicts: check.conflicts, warning: conflictWarning(check.conflicts) }

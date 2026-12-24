@@ -25,7 +25,9 @@ export const clip = (s: string, n = 400) => (s.length > n ? `${s.slice(0, n - 3)
 
 /** A failure message as the result shows it: one line, without GdUnit's or GUT's trailing location. */
 export function cleanMessage(message: string): string {
-  return clip(message.replace(/\s+at (line \d+|'[^']*' in res:\/\/.+?:\d+)\s*$/, "").replace(/\s+/g, " "));
+  const body = message.replace(/\s+at (line \d+|'[^']*' in res:\/\/.+?:\d+)\s*$/, "");
+  // Keep spaces inside GdUnit's quoted values and collapse the runners' formatting.
+  return clip(body.replace(/'[^'\r\n]*'|\s+/g, (part) => (part.startsWith("'") ? part : " ")));
 }
 
 /**
@@ -35,6 +37,7 @@ export function cleanMessage(message: string): string {
  */
 export function markDiffs(ansi: string): string {
   let out = "";
+  let plain = "";
   let bg: "sub" | "add" | undefined;
   let open: "sub" | "add" | undefined;
   const close = () => {
@@ -44,6 +47,7 @@ export function markDiffs(ansi: string): string {
   let last = 0;
   const text = (s: string) => {
     if (!s) return;
+    if (bg !== "sub") plain += s;
     if (bg !== open) {
       close();
       if (bg) out += bg === "sub" ? "[-" : "{+";
@@ -69,7 +73,8 @@ export function markDiffs(ansi: string): string {
   }
   text(ansi.slice(last));
   close();
-  return out;
+  // Remove only coloured deletions. Literal marker characters may be part of the actual value.
+  return /Expecting:\s*'[^'\n]{0,80}'\s*but was\s*'[^'\n]{0,80}'/.test(plain) ? plain : out;
 }
 
 /** Printed lines kept per failure: at most 20 lines and about 2 KB. */

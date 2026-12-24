@@ -136,8 +136,9 @@ static func from_json(
 	var value: Variant = raw
 	if typeof(raw) == TYPE_ARRAY:
 		var items: Array = []
+		var resources: bool = current is Array and current.get_typed_builtin() == TYPE_OBJECT
 		for item in raw:
-			var parsed := from_json(item)
+			var parsed := from_json(item, TYPE_OBJECT if resources else TYPE_NIL)
 			if parsed.has("_error"):
 				return parsed
 			items.append(parsed.value)
@@ -166,6 +167,8 @@ static func from_json(
 		else:
 			var parsed := parse_literal(text, current is Dictionary and current.is_typed())
 			if parsed.has("_error"):
+				if parsed.has("_resource") and hint_type != TYPE_NIL:
+					return parsed
 				if hint_type == TYPE_NIL:
 					value = text
 				elif parsed._error.ends_with("Godot types it on assignment."):
@@ -262,7 +265,7 @@ static func parse_literal(text: String, typed_dictionary: bool = false) -> Dicti
 		if inner != null:
 			stripped = inner.get_string(1).strip_edges()
 	var parsed := _evaluate(stripped)
-	if collection and parsed.has("_error"):
+	if collection and parsed.has("_error") and not parsed.has("_resource"):
 		parsed["_error"] = (
 			str(parsed._error).trim_suffix(".")
 			+ '; for a typed array write a plain list such as [preload("res://a.tres")],'
@@ -489,10 +492,10 @@ static func _preloaded(text: String) -> Dictionary:
 
 static func _load_resource(path: String) -> Dictionary:
 	if not ResourceLoader.exists(path):
-		return {"_error": "Resource %s does not exist." % path}
+		return {"_error": "Resource %s does not exist." % path, "_resource": path}
 	var res := load(path)
 	if res == null:
-		return {"_error": "Resource %s failed to load." % path}
+		return {"_error": "Resource %s failed to load." % path, "_resource": path}
 	return {"value": res}
 
 

@@ -1,5 +1,6 @@
-import { callScope, type CallScope } from "../context.ts";
+import { callScope, type CallScope, type Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
+import { syncEditorRuns } from "../game/launch.ts";
 
 /** The call whose turn it is. */
 interface Running {
@@ -76,7 +77,13 @@ export class EditQueue {
     let leave!: () => void;
     const left = new Promise<void>((resolve) => (leave = resolve));
     this.last = before.then(() => left);
-    if (await settles(before, this.limitMs)) {
+    const signal = callScope.getStore()?.signal;
+    const ready = await settles(before, this.limitMs, signal);
+    if (signal?.aborted) {
+      leave();
+      fail("The call was cancelled before it could start.");
+    }
+    if (ready) {
       this.current = { name, since: Date.now() };
       return () => {
         this.current = undefined;
@@ -84,11 +91,11 @@ export class EditQueue {
       };
     }
     leave();
-    const next = this.current === this.long ? 'call godot_editor {action: "wait"} until it is done' : "wait";
-    const { name: busy } = this.current!;
-    fail(
-      `${name} did not start because ${busy} has been running for ${seconds(this.current!)} s; ${next}, then retry. If Godot hangs, godot_editor {action: "stop", force: true} ends the work.`,
-    );
+    const busy = this.current;
+    if (!busy) fail(`${name} did not start in time; retry in a few seconds.`);
+    const next =
+      busy === this.long ? 'call godot_editor {action: "wait"} until it is done, then retry' : "retry in a few seconds";
+    fail(`${name} did not start because ${busy.name} has been running for ${seconds(busy)} s; ${next}.`);
   }
 
   private async collect(call: LongCall, limitMs: number): Promise<unknown> {
@@ -111,13 +118,96 @@ export class EditQueue {
 
 const seconds = (call: Running) => Math.round((Date.now() - call.since) / 1000);
 
-/** True once `work` has succeeded or failed, false if that takes longer than `ms`. */
-async function settles(work: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<boolean>((resolve) => (timer = setTimeout(resolve, ms, false)));
+/** True if work settles before the deadline or cancellation. */
+async function settles(work: Promise<unknown>, ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  const late = Promise.withResolvers<boolean>();
+  const stop = () => late.resolve(false);
+  signal?.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, ms);
   const settled = () => true;
-  return Promise.race([work.then(settled, settled), late]).finally(() => clearTimeout(timer));
+  return Promise.race([work.then(settled, settled), late.promise]).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  });
 }
 
-/** The server's one queue. Tests shorten its limit. */
-export const queue = new EditQueue(Number(process.env.GODOT_MCP_ANSWER_MS ?? 45000));
+const limit = Number(process.env.GODOT_MCP_ANSWER_MS ?? 45000);
+export const queue = new EditQueue(limit);
+const games = new Map<string, EditQueue>();
+let discovering: Promise<void> | undefined;
+const headless = new Set<Running>();
+let active = 0;
+let switching = false;
+
+export function executing(): string[] {
+  const calls = [...headless].map((call) => `${call.name} for ${seconds(call)} s`);
+  for (const game of games.values()) if (game.running) calls.push(game.running);
+  return calls;
+}
+
+// The editor queue already excludes editor calls during a switch. Also protect the project
+// while resolving a game, waiting for its turn or refreshing files after a headless call.
+export async function switchProject<T>(change: () => Promise<T>): Promise<T> {
+  if (active) fail("Project code is still running; retry after it finishes.");
+  switching = true;
+  try {
+    return await change();
+  } finally {
+    switching = false;
+  }
+}
+
+export function checkCancelled(): void {
+  if (callScope.getStore()?.signal.aborted) fail("The call was cancelled before it could start.");
+}
+
+export async function executeCode(
+  ctx: Ctx,
+  name: string,
+  target: string,
+  id: string | undefined,
+  run: (runId?: string) => Promise<unknown>,
+) {
+  checkCancelled();
+  if (switching) fail("The project is changing; retry when the switch finishes.");
+  const check = () => {
+    checkCancelled();
+    ctx.assertNotPaused();
+    if (!ctx.config.allow_exec)
+      fail(
+        name === "godot_ext call"
+          ? "godot_ext call runs project code, which allow_exec: false in godot-mcp.json disables."
+          : "godot_exec is disabled by allow_exec: false in godot-mcp.json.",
+      );
+  };
+  if (target === "editor")
+    return queue.run(name + " (editor)", () => {
+      check();
+      return run();
+    });
+  check();
+  const call = { name: name + " (headless)", since: Date.now() };
+  active++;
+  try {
+    if (target === "headless") {
+      headless.add(call);
+      return await run();
+    }
+    // The first lookup also fetches the editor's log backlog. Join it so later
+    // calls cannot reach the same game's queue first.
+    discovering ??= syncEditorRuns(ctx).finally(() => (discovering = undefined));
+    await discovering;
+    const runId = ctx.runs.get(id).id;
+    const game = games.get(runId) ?? new EditQueue(limit);
+    games.set(runId, game);
+    return await game.run(`${name} (game ${runId})`, () => {
+      check();
+      return run(runId);
+    });
+  } finally {
+    headless.delete(call);
+    active--;
+    if (!active) games.clear();
+  }
+}

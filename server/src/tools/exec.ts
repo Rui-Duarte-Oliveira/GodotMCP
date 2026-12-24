@@ -4,13 +4,13 @@ import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { execHeadless } from "../exec/headless.ts";
 import { precheckSnippet } from "../exec/precheck.ts";
-import { syncEditorRuns } from "../game/launch.ts";
+import { checkCancelled } from "./queue.ts";
 import { stripAnsi } from "../godot-text.ts";
 import { resourceTimes, writtenSince } from "../project/mtimes.ts";
 import { defineTool } from "./registry.ts";
 
 /** "res://x.tscn (12 nodes)": a scene saved with fewer nodes than intended (no owner) shows at once. */
-function describeSaved(ctx: Ctx, abs: string): string {
+function describeChange(ctx: Ctx, abs: string): string {
   const res = ctx.project.res(abs);
   if (!abs.endsWith(".tscn")) return res;
   const nodes = (readFileSync(abs, "utf8").match(/^\[node /gm) ?? []).length;
@@ -51,7 +51,7 @@ export default defineTool({
     "Run GDScript or a file's run() in the editor (@tool, default), a running game or a fresh headless Godot. Returns the value and output.",
   actions: {
     run: {
-      desc: 'Pass a run() body with top-level func helpers, a single expression or a script file. Editor bindings are editor, scene and tree. Games expose tree, scene and root. Headless runs load autoloads and expose tree, root and args. Type Variant results explicitly, e.g. `var hud: Control = scene.get_node("UI/HUD") as Control`. Arrays and dictionaries return as JSON. Editor runs list saved resources and scenes. Headless runs list files changed during execution and restore existing .tres and .tscn header UIDs on ResourceSaver saves (4.6+).',
+      desc: 'Pass a run() body with top-level func helpers, a single expression or a script file. Editor bindings are editor, scene and tree. Games expose tree, scene and root. Headless runs load autoloads and expose tree, root and args. Type Variant results explicitly, e.g. `var hud: Control = scene.get_node("UI/HUD") as Control`. Arrays and dictionaries return as JSON. Editor runs list resources and scenes changed during execution, including outside edits. Headless runs bypass the edit queue. Avoid writing files others are editing. Game snippets and commands run in order per game. Headless runs list files changed during execution and restore existing .tres and .tscn header UIDs on ResourceSaver saves (4.6+).',
       params: {
         code: z.string().optional().describe("GDScript statements or one expression"),
         file: z
@@ -75,13 +75,12 @@ export default defineTool({
       },
       example: { code: 'var player: Node2D = scene.get_node("Player") as Node2D\nreturn player.position' },
       edits: true,
+      execution: "editor",
       run: async ({ code, file, target = "editor", run, args, env, timeout = 60 }, ctx) => {
-        if (!ctx.config.allow_exec) fail("godot_exec is disabled by allow_exec: false in godot-mcp.json.");
         if ((code === undefined) === (file === undefined))
           fail("Pass code (GDScript statements) or file (a res:// script with func run()), not both.");
         if (target !== "headless" && (args || env)) fail('args and env apply to target: "headless".');
-        if (target === "game") await syncEditorRuns(ctx);
-        const runId = target === "game" ? ctx.runs.get(run).id : undefined;
+        const runId = target === "game" ? run : undefined;
         const params = file !== undefined ? { file: ctx.project.normalize(file) } : { code };
         // Environment values can be secrets: only their names are logged.
         const names = Object.keys(env ?? {});
@@ -106,6 +105,7 @@ export default defineTool({
           const variant = await precheckSnippet(ctx, code).catch(typingHint);
           if (variant !== undefined) Object.assign(params, { variant });
         }
+        checkCancelled();
         const before = resourceTimes(ctx.project);
         const result = await ctx.editor
           .call<Record<string, unknown>>("exec.run", params, ms)
@@ -115,20 +115,20 @@ export default defineTool({
             return typingHint(e);
           });
         if (Array.isArray(result.errors)) placeholderHint(result.errors.join("\n"));
-        const saved = writtenSince(ctx.project, before);
-        if (!saved.length) return result;
-        const paths = saved.map((abs) => ctx.project.res(abs));
-        for (const path of paths) ctx.files.remember(path);
+        const modified = writtenSince(ctx.project, before);
+        if (!modified.length) return result;
+        // Timestamps cannot identify the writer. Keep the hashes from the last read.
+        const paths = modified.map((abs) => ctx.project.res(abs));
         // The editor's resource cache still holds the old copies; a later load() would return them.
         const changed = await ctx.editor
           .call<{ conflicts?: string[] }>("files.changed", { paths, refresh_cache: true })
           .catch(() => ({ conflicts: [] }));
         const out: Record<string, unknown> = {
           ...result,
-          saved: saved.slice(0, 20).map((abs) => describeSaved(ctx, abs)),
+          changed: modified.slice(0, 20).map((abs) => describeChange(ctx, abs)),
         };
         if (changed.conflicts?.length)
-          out.warning = `${changed.conflicts.join(", ")} ${changed.conflicts.length === 1 ? "is" : "are"} open in the editor with unsaved changes; saving there would overwrite what the snippet wrote.`;
+          out.warning = `${changed.conflicts.join(", ")} ${changed.conflicts.length === 1 ? "is" : "are"} open in the editor with unsaved changes; saving there would overwrite what changed on disk.`;
         return out;
       },
     },

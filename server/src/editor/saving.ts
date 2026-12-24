@@ -1,9 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
-import type { Ctx } from "../context.ts";
+import { log, type Ctx } from "../context.ts";
 import { fail, ToolError } from "../errors.ts";
 import type { EditorSaveOptions } from "../project/files.ts";
-import { listed } from "../project/fs_helpers.ts";
-import { resourceTimes, writtenSince } from "../project/mtimes.ts";
+import { fileHash, listed } from "../project/fs_helpers.ts";
 
 /** Godot can emit scene_saved and clear the dirty flag even when the final rename failed. */
 async function saveFailed(ctx: Ctx, paths: string[], play = false): Promise<never> {
@@ -85,47 +84,43 @@ async function savingAlong<T extends Record<string, unknown>>(
   const before = new Map(
     cached.map((path) => [path, existsSync(ctx.project.abs(path)) ? readFileSync(ctx.project.abs(path)) : null]),
   );
-  const times = resourceTimes(ctx.project);
+
   let result: T;
-  let also: string[];
   try {
     result = await ctx.files.viaEditor([...paths, ...scripts], save, checkChanged, {
       ...options,
       scriptTabs: [...(options.scriptTabs ?? []), ...scripts],
     });
-  } finally {
-    also = recordOtherSaves(ctx, paths, before, times);
-    also.push(...scripts.filter(wrote));
+  } catch (error) {
+    // Files written before the failure stay revertible, but the caller needs the save's own error.
+    await recordOtherSaves(ctx, before, true).catch((e: Error) =>
+      log(`Could not check the other files of a failed save: ${e.message}`),
+    );
+    throw error;
   }
   const known = options.reported?.(result) ?? [];
-  also = also.filter((path) => !known.includes(path));
+  const also = [...(await recordOtherSaves(ctx, before)), ...scripts.filter(wrote)].filter(
+    (path) => !known.includes(path),
+  );
   return also.length ? { ...result, also_saved: also } : result;
 }
 
-function recordOtherSaves(
-  ctx: Ctx,
-  paths: string[],
-  before: Map<string, Buffer | null>,
-  times: Map<string, number>,
-): string[] {
-  const also = writtenSince(ctx.project, times).filter((abs) => {
-    const path = ctx.project.res(abs);
-    if (paths.includes(path)) return false;
-    // Godot rewrote it byte for byte: nothing changed, so it is neither listed nor backed up.
-    const copy = before.get(path);
-    if (copy && existsSync(abs) && copy.equals(readFileSync(abs))) {
-      ctx.files.remember(path);
-      return false;
-    }
-    return true;
-  });
-  for (const abs of also) {
-    const path = ctx.project.res(abs);
-    // A file that existed but was not loaded has no copy; it is only remembered.
-    if (before.has(path) || !times.has(abs)) ctx.files.editorWrote([path], before.get(path) ?? null);
-    else ctx.files.remember(path);
-  }
-  return also.map((abs) => ctx.project.res(abs));
+async function recordOtherSaves(ctx: Ctx, before: Map<string, Buffer | null>, failed = false): Promise<string[]> {
+  // A concurrent writer can create new files or edit unrelated ones during a save.
+  // Only previously cached files can be incidental saves, and only if the editor agrees.
+  const paths = [...before]
+    .filter(([path, copy]) => {
+      const abs = ctx.project.abs(path);
+      return copy && existsSync(abs) && !copy.equals(readFileSync(abs));
+    })
+    .map(([path]) => path);
+  // A frozen editor would only add a second timeout. The next save resets its record anyway.
+  if (failed && !paths.length) return [];
+  // Even an empty list closes this client's record of cache reloads during the save.
+  const matches = await ctx.editor.call<Record<string, string>>("resource.matching_files", { paths });
+  const also = paths.filter((path) => matches[path] && matches[path] === fileHash(ctx.project.abs(path)));
+  for (const path of also) ctx.files.editorWrote([path], before.get(path)!);
+  return also;
 }
 
 /** Save once per file, after every edit in a batch has succeeded. */
@@ -182,7 +177,14 @@ export async function editorEdit(ctx: Ctx, method: string, params: Record<string
       : [],
   );
   if (targets.length) ctx.files.checkEditorWrite([...new Set(targets)], true);
-  const result = await applyEdit(ctx, method, params);
+  const creates = new Set<string>();
+  for (const call of calls) {
+    if (call.method !== "resource.create" || typeof call.params.path !== "string") continue;
+    const path = ctx.project.normalize(call.params.path);
+    // Let the addon return its usual "already exists" error before requesting a backup.
+    if (call.params.replace || !existsSync(ctx.project.abs(path))) creates.add(path);
+  }
+  const result = await applyEdit(ctx, method, params, [...creates]);
   const edits: Record<string, unknown>[] =
     method === "batch" && Array.isArray(result.results) ? result.results : [result];
   const pending = edits.flatMap((edit) => (typeof edit?._save === "string" ? [{ edit, path: edit._save }] : []));
@@ -200,8 +202,12 @@ export async function editorEdit(ctx: Ctx, method: string, params: Record<string
   return result;
 }
 
-async function applyEdit(ctx: Ctx, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-  let paths: string[] = [];
+async function applyEdit(
+  ctx: Ctx,
+  method: string,
+  params: Record<string, unknown>,
+  paths: string[],
+): Promise<Record<string, unknown>> {
   for (;;) {
     try {
       if (!paths.length) return await ctx.editor.call(method, params);

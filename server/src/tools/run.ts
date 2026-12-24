@@ -10,7 +10,7 @@ export default defineTool({
     "Run the game from the editor or as a process (args, exported builds, many instances): start, stop, list, wait.",
   actions: {
     start: {
-      desc: "Start the main scene or `scene` and wait for McpRuntime. Defaults to an open editor unless process options are set. An embedded game uses the Game view size. Choose process mode to resize it. After a failed start, specify a run ID until a start succeeds. Use until_exit for command-line scenes.",
+      desc: "Start the main scene or `scene` and wait for McpRuntime. ready means connected. Check startup_errors and first_error for problems already logged. Defaults to an open editor unless process options are set. An embedded game uses the Game view size. Choose process mode to resize it. After a failed start, specify a run ID until a start succeeds. Use until_exit for command-line scenes.",
       params: {
         scene: z.string().optional(),
         mode: z.enum(["editor", "process"]).optional(),
@@ -40,7 +40,9 @@ export default defineTool({
         until_exit: z
           .boolean()
           .optional()
-          .describe("Process run: wait until it exits and return exit_code, seconds, output (last 100 lines), lines"),
+          .describe(
+            "Process run: wait until it exits and return exit_code, seconds, output (up to 100 lines including early errors, repeats folded), lines",
+          ),
         timeout: z
           .number()
           .optional()

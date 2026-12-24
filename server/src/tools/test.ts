@@ -31,7 +31,7 @@ export default defineTool({
       },
     },
     run: {
-      desc: "Run all tests, a file or folder (`path`) or one test (`name`) headless. Failures include the message, file:line and printed output. Diffs mark [-expected only-] {+actual only+}. repeat lists flaky tests. verbose shows every test with ms.",
+      desc: "Run all tests, a file or folder (`path`) or one test (`name`) headless. Failures include the message, file:line and printed output. Long string diffs mark [-expected only-] {+actual only+}. repeat lists passed_per_run and flaky tests. Each run uses temporary user data. verbose shows every test with ms.",
       params: {
         path: z.string().optional().describe("Test script or folder (res://)"),
         name: z.string().optional().describe("Test function name"),

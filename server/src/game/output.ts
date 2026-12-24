@@ -56,6 +56,38 @@ export function attachOutput(ctx: Ctx, run: Run, child: ReturnType<typeof spawnT
   }
 }
 
+/** Preserve the first failure even when more than a page of output follows it. */
+export function exitOutput(run: Run, limit: number, prefixes = false): string[] {
+  const prefix = { error: "ERROR: ", warning: "WARNING: ", info: "" } as const;
+  const lines: string[] = [];
+  const errors = new Map<string, { index: number; count: number }>();
+  for (const line of run.lines) {
+    const text = prefixes ? prefix[line.level ?? "info"] + line.text : line.text.slice(0, 200);
+    if (line.level === "error") {
+      const key = JSON.stringify([line.text, line.stack]);
+      const seen = errors.get(key);
+      if (seen) {
+        lines[seen.index] = `${text} (x${++seen.count})`;
+        continue;
+      }
+      errors.set(key, { index: lines.length, count: 1 });
+    }
+    lines.push(text);
+  }
+  if (lines.length > limit && errors.size) {
+    const causes: string[] = [];
+    let tail = lines.length - limit;
+    for (const { index } of errors.values()) {
+      if (index >= tail || causes.length === Math.min(5, limit)) break;
+      causes.push(lines[index]!);
+      // Each retained error displaces one more line, possibly the next error.
+      tail++;
+    }
+    return causes.concat(lines.slice(tail));
+  }
+  return lines.slice(-limit);
+}
+
 export interface ReadOptions {
   since?: number;
   level?: "info" | "warning" | "error";

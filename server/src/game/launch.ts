@@ -8,7 +8,7 @@ import { savingScenes } from "../editor/saving.ts";
 import { fail } from "../errors.ts";
 import { spawnTracked, stopChild } from "../procs.ts";
 import { assertRuntimeInstalled } from "../project/install.ts";
-import { attachOutput } from "./output.ts";
+import { attachOutput, exitOutput } from "./output.ts";
 import { ending, type Run } from "./runs.ts";
 
 export interface StartOptions {
@@ -31,6 +31,8 @@ export interface StartResult {
   mode: "editor" | "process";
   pid?: number;
   ready?: boolean;
+  startup_errors?: number;
+  first_error?: string;
   /** An editor run shown in the editor's Game view. */
   embedded?: boolean;
   saved?: string[];
@@ -49,6 +51,14 @@ export interface StartResult {
 export async function startRun(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
   try {
     const result = await startOne(ctx, opts);
+    if (result.ready !== undefined) {
+      const errors = ctx.runs.get(result.run).lines.filter((line) => line.level === "error");
+      const first = errors[0];
+      if (first) {
+        result.startup_errors = errors.length;
+        result.first_error = [first.text, first.stack?.[0]].filter(Boolean).join(" at ").slice(0, 400);
+      }
+    }
     ctx.runs.lastStartError = undefined;
     return result;
   } catch (error) {
@@ -242,9 +252,9 @@ async function startProcessRun(ctx: Ctx, opts: StartOptions, onConnected?: () =>
     // A game that quits by itself without errors (a one-shot script, a test scene) did run.
     if (run.exitCode === 0 && !errors.length)
       return { run: id, mode: "process", ready: false, exited: 0, output: run.lines.slice(-20).map((l) => l.text) };
-    const last = errors.at(-1)?.text ?? run.lines.at(-1)?.text ?? "";
+    const cause = errors[0]?.text ?? run.lines.at(-1)?.text ?? "";
     fail(
-      `The game ${run.crash ? "crashed" : "exited"} during startup (${run.crash ?? `code ${run.exitCode}`})${last ? `: ${last.slice(0, 300)}` : ""}; see godot_logs {run: "${id}"}.`,
+      `The game ${run.crash ? "crashed" : "exited"} during startup (${run.crash ?? `code ${run.exitCode}`})${cause ? `: ${cause.slice(0, 300)}` : ""}; see godot_logs {run: "${id}"}.`,
     );
   }
   run.ready = ctx.runs.hub.connected(id);
@@ -268,14 +278,13 @@ async function untilExit(ctx: Ctx, run: Run, closed: Promise<void>, timeoutMs: n
     fail(`The run did not exit within ${Math.round(timeoutMs / 1000)} s, so it was stopped; raise timeout.`);
   }
   await closed;
-  const prefix = { error: "ERROR: ", warning: "WARNING: ", info: "" } as const;
   return {
     run: run.id,
     mode: "process",
     exit_code: run.exitCode,
     ...(run.crash ? { crashed: run.crash } : {}),
     seconds: Math.round(((run.endedAt ?? Date.now()) - run.startedAt) / 100) / 10,
-    output: run.lines.slice(-100).map((l) => prefix[l.level ?? "info"] + l.text),
+    output: exitOutput(run, 100, true),
     lines: run.nextLine - 1,
   };
 }
@@ -368,7 +377,7 @@ export async function waitRun(ctx: Ctx, run: Run, opts: WaitOptions): Promise<Re
         exited: true,
         exit_code: run.exitCode,
         ...(run.crash ? { crashed: run.crash } : {}),
-        output: run.lines.slice(-10).map((l) => l.text.slice(0, 200)),
+        output: exitOutput(run, 10),
       };
     case "log": {
       if (!opts.pattern) fail('wait for "log" needs pattern (a regular expression).');

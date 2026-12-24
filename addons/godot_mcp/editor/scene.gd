@@ -3,6 +3,7 @@ extends RefCounted
 ## Scene-level work in the editor: the node list of a scene (filters, pages), save, save-as,
 ## instancing another scene as a child, opening a scene, and checking node types for new scenes.
 
+const McpScriptErrors := preload("res://addons/godot_mcp/editor/content/script_errors.gd")
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const NodeOps := preload("res://addons/godot_mcp/editor/node.gd")
 
@@ -196,10 +197,13 @@ func resolve_type(p: Dictionary) -> Variant:
 		wanted = ctx.normalize_path(wanted)
 		if not ResourceLoader.exists(wanted):
 			return ctx.err("Script %s does not exist; create it with godot_script first." % wanted)
+		var start := McpScriptErrors.cursor()
 		var loaded: Variant = load(wanted)
 		if not loaded is Script:
 			return ctx.err("%s is not a script." % wanted)
 		var base := (loaded as Script).get_instance_base_type()
+		if base.is_empty():
+			return ctx.err(McpScriptErrors.invalid_base(wanted, start))
 		if not ClassDB.is_parent_class(out.type, base):
 			return ctx.err("%s extends %s, which a %s root is not." % [wanted, base, out.type])
 		out.script = wanted

@@ -3,6 +3,7 @@ extends RefCounted
 ## File-level coordination with the server: which scenes are open/dirty, and picking up files
 ## the server changed on disk.
 
+const McpScriptErrors := preload("res://addons/godot_mcp/editor/content/script_errors.gd")
 const McpContext := preload("res://addons/godot_mcp/core/context.gd")
 const Common := preload("res://addons/godot_mcp/editor/content/common.gd")
 const McpScriptTabs := preload("res://addons/godot_mcp/editor/content/script_tabs.gd")
@@ -179,8 +180,7 @@ func files_changed(p: Dictionary) -> Variant:
 			# Written behind the cache's back (a snippet's ResourceSaver, a server write or reference
 			# rewrite): later loads must see the file. update_file() above records the new
 			# modification time, so the scan would not reload it.
-			ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
-			ctx.server.methods["resource.reloaded"].call({"path": path})
+			ctx.server.methods["resource.refresh"].call({"path": path})
 	# project.godot lives in ProjectSettings; without this the editor would save the old values back.
 	if paths.has("res://project.godot") and ctx.server.methods.has("project.reload"):
 		var result: Variant = ctx.server.methods["project.reload"].call(p)
@@ -226,18 +226,6 @@ func _follow_moves(paths: Array) -> void:
 ## scripts edited both on disk and in the script editor.
 func refresh(p: Dictionary) -> Variant:
 	var fs := EditorInterface.get_resource_filesystem()
-	var reloaded: Array = []
-	var failed: Array[String] = []
-	for path: String in Common.project_files():
-		if not (path.ends_with(".gd") or path.ends_with(".gdshader")):
-			continue
-		match reload_from_disk(path):
-			OK:
-				fs.update_file(path)
-				reloaded.append(path)
-			FAILED:
-				failed.append(path)
-	var conflicts := _scripts.conflicts()
 	var wanted: Dictionary = p.get("classes", {})
 	var missing := _missing_classes(wanted)
 	if not missing.is_empty():
@@ -257,7 +245,28 @@ func refresh(p: Dictionary) -> Variant:
 				and Time.get_ticks_msec() < deadline
 			):
 				await tree.process_frame
-	return {"reloaded": reloaded, "conflicts": conflicts, "failed": failed}
+	var reloaded: Array = []
+	var failed: Array[String] = []
+	for path: String in Common.project_files():
+		if not (path.ends_with(".gd") or path.ends_with(".gdshader")):
+			continue
+		match reload_from_disk(path):
+			OK:
+				fs.update_file(path)
+				reloaded.append(path)
+			FAILED:
+				failed.append(path)
+	# A base later in the traversal may now be ready.
+	var cursor := McpScriptErrors.cursor()
+	for path: String in failed.duplicate():
+		if reload_from_disk(path) == OK:
+			fs.update_file(path)
+			reloaded.append(path)
+			failed.erase(path)
+	var out := {"reloaded": reloaded, "conflicts": _scripts.conflicts(), "failed": failed}
+	if not failed.is_empty():
+		out.script_errors = McpScriptErrors.first_errors(cursor, failed)
+	return out
 
 
 func changed_on_disk(_p: Dictionary) -> Array:
@@ -531,7 +540,12 @@ func check_save(p: Dictionary) -> Dictionary:
 
 ## The scenes saved since the last check_save(). A lambda in methods() would keep this module, and
 ## through it the whole plugin, from being freed.
-func saved(_p: Dictionary) -> Array:
+func saved(p: Dictionary) -> Variant:
+	if p.get("hashes", false):
+		var hashes := {}
+		for path: String in _saved:
+			hashes[path] = _disk.get(path, "")
+		return hashes
 	return _saved.duplicate()
 
 

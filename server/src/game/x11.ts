@@ -183,11 +183,15 @@ export class X11Input {
     }
   }
 
-  /** Types text, mapping characters missing from the keymap onto a spare keycode. */
-  async text(pid: number, text: string): Promise<void> {
+  /**
+   * Types text, mapping characters missing from the keymap onto a spare keycode. `gameRead` resolves
+   * once the game has read what was typed.
+   */
+  async text(pid: number, text: string, gameRead: () => Promise<unknown>): Promise<void> {
     const x = await this.open();
     const window = await this.focusWindow(pid);
     const shift = this.keycode(x, "shift");
+    let failure: unknown;
     try {
       for (const ch of text) {
         this.checkFocus(x, window, pid);
@@ -199,9 +203,18 @@ export class X11Input {
         x.sync!(0);
         await sleep(15);
       }
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      // The game looks up a key's character when it reads the event, which a slow game does later.
+      if (this.scratch.length) await gameRead();
+    } catch (error) {
+      failure ??= error;
     } finally {
       this.restoreScratch(x);
     }
+    if (failure) throw failure;
   }
 
   /** Mouse move/click at window pixel coordinates (from the game's input.locate). */

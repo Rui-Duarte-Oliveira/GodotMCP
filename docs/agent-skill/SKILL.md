@@ -19,6 +19,14 @@ Use the `godot_*` tools for every project change and run. If no tool covers the 
 the missing action before working outside the tools and again in your final report.
 Never bypass a pause, a refused overwrite or disabled execution.
 
+### Working with other agents
+
+Agree on one writer per file, scene and game run before splitting work. A scene save or
+Play can also write loaded resources and open scripts. Coordinate those saves with anyone
+editing the same dependencies. Wait for a write to finish, then read the result again
+before building on it. Run independent reads and separate games in parallel. Pass the
+run ID explicitly and give tests and headless workers separate output paths.
+
 ### 1. Edit Godot files with their tools
 
 Read these files with any tool. Use the tools below for edits. Godot can overwrite a text
@@ -52,7 +60,12 @@ imports them. Otherwise start the editor before loading new assets. After an out
 use `godot_editor {action: "rescan"}`.
 
 When a call answers `running`, an import or editor start is still at work. Call
-`godot_editor {action: "wait"}` until it returns the result. Other edits are refused until then.
+`godot_editor {action: "wait"}` until it returns the result. Edits wait up to 45 seconds for their turn.
+
+Headless snippets run outside the editor queue. Avoid writing files others are editing.
+Direct GDScript writes bypass MCP file checks. Game snippets and commands queue per run.
+Cancel a headless request in your client to stop its process. Editor and game code already
+running may continue after cancellation.
 
 ### 3. Scripts change through `godot_script`
 
@@ -61,11 +74,25 @@ server can detect intervening edits. Use `godot_shader` `edit` for shader change
 changes across scripts, `godot_script` `patch` with `edits: [{path, search, replace}, …]` writes
 them together and then type-checks them. A type error leaves the patch on disk.
 
+For example, update two related values with one `godot_script` request.
+
+```json
+{"action":"patch","edits":[
+  {"path":"res://player.gd","search":"var lives: int = 3","replace":"var lives: int = 5"},
+  {"path":"res://hud.gd","search":"show_lives(3)","replace":"show_lives(5)"}
+]}
+```
+
+For a quick check, use `godot_validate {action: "scripts", path: "res://player.gd"}`.
+The `path` parameter also accepts a list of files or folders.
+`changes` rechecks its whole selection before comparing diagnostics. Limit it with `path` or
+`session` and use `project` for a full check.
+
 After an unavoidable outside edit, run `godot_validate`. It reloads changed scripts from disk
 without a separate `rescan`. Report the edit even if `godot_session` omits it from `outside`.
 A direct edit creates no session backup. Edits to a resource or to a property a script declares
 check that GDScript and its bases. If a reload fails, fix the script before retrying. Check
-`failed_scripts` on `godot_editor rescan`.
+`failed_scripts` on both `godot_validate` and `godot_editor rescan`.
 
 A script with unsaved changes in the script editor is the developer's: server writes to it are
 refused. Scene saves and Play can write those edits. If the file also changed on disk,

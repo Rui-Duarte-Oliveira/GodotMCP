@@ -1,5 +1,48 @@
 # Changelog
 
+## [3.3.1] - 2026-12-24
+
+### Editor and files
+
+- Edits that set an exported value refuse one that Godot's editor would silently drop, such as
+  a packed array on a non-`@tool` script whose export has an initializer. They reported success
+  before. The error says how to declare the export.
+- Saves no longer count files that someone else wrote meanwhile as their own in `also_saved`,
+  so `godot_session revert` leaves those files alone. A save that fails keeps its own error.
+- Batches that create resources or themes back up every file they replace before the first edit.
+- `godot_editor rescan` and `godot_validate` register new classes before they reload scripts, so
+  a script that extends a new class loads the first time. Scripts that still fail come with their
+  first error in `script_errors`.
+- `godot_script patch` says when the patch was written but its scripts could not be checked or
+  reloaded. A script that could not be checked counts as an error, not a warning.
+- A missing resource in a value is named in the error, also inside arrays.
+- `godot_files move` accepts `from` as another name for `path`.
+
+### Running code, games and tests
+
+- Headless snippets no longer wait for editor edits, and snippets and commands queue per game, so
+  one game does not hold up another. `godot_status` lists them under `executing`. Projects cannot
+  be switched while they run.
+- Cancelling a call in the client drops it if it has not started, and stops the Godot process of
+  a headless snippet.
+- `godot_exec` in the editor lists the files that changed while it ran under `changed`, which was
+  `saved`. They can include edits made by others. Repeated errors are folded with a count.
+- `godot_run start` reports errors logged before the game was ready in `startup_errors` and
+  `first_error`. A failed start names the first error instead of the last one.
+- The output of a game that exited keeps its early errors when many lines follow them, and folds
+  repeated errors.
+- `godot_test` runs no longer share report folders or `user://` data, so several can run at once.
+  `repeat` lists the passes of each run in `passed_per_run`.
+- GdUnit4 failures show short strings as they are instead of as a marked diff, and keep the
+  spaces inside quoted values.
+- `godot_input text` with `real: true` on Linux types characters missing from the keyboard layout
+  correctly into slow games. They could come out wrong or not at all.
+
+### Agent guidance
+
+- Tool descriptions name the actions that accept `ops`. The agent skill covers work shared
+  between several agents.
+
 ## [3.3.0] - 2026-12-22
 
 ### macOS (experimental)
