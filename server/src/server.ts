@@ -27,10 +27,13 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
   const listed = tools.map((t) => ({ name: t.name, description: description(t), inputSchema: inputSchema(t) }));
 
   let announced = new Set<string>();
+  const { updates } = ctx;
+  server.oninitialized = () => void updates.check();
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const tool = byName.get(request.params.name);
     if (!tool) return errorResult(`Unknown tool ${request.params.name}.`);
+    void updates.check();
     ctx.clientName = server.getClientVersion()?.name ?? ctx.clientName;
     // Any call (docs, file reads) shows the agent is still working, not only editor calls.
     if (ctx.session.active) ctx.session.touch();
@@ -76,6 +79,10 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
           result.content.push({ type: "text", text: "Editor dialog: " + JSON.stringify(fresh).slice(0, 800) });
         }
       }
+    }
+    if (!result.isError) {
+      const notice: string | undefined = updates.takeAgentNotice();
+      if (notice) result.content.push({ type: "text", text: notice });
     }
     return result;
   });

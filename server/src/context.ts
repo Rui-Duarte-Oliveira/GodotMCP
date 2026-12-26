@@ -15,6 +15,7 @@ import { updateGodotCaches } from "./project/godot_cache.ts";
 import { DiskTimes, sessionChanges, sessionTimes } from "./project/mtimes.ts";
 import { Project } from "./project/paths.ts";
 import { cleanup } from "./project/storage.ts";
+import { UpdateCheck } from "./updates.ts";
 import { touchSidecarOwners } from "./project/uids.ts";
 
 /** The tool call being handled: the client's cancel signal and progress reporting (if it asked). */
@@ -45,6 +46,7 @@ export class Ctx {
   config: Config;
   private _project: Project | undefined;
   readonly editor: EditorClient;
+  readonly updates: UpdateCheck;
   readonly session: Session;
   readonly runs: Runs;
   private _files: SafeFiles | undefined;
@@ -73,6 +75,7 @@ export class Ctx {
       () => this.project,
       () => this.agentName,
     );
+    this.updates = new UpdateCheck(this.editor);
     this.session = new Session(this.editor, () => this.config.idle_seconds);
     this.session.snapshot = () => (this._project ? sessionTimes(this._project) : undefined);
     this.session.changedSince = (times) =>
@@ -90,6 +93,7 @@ export class Ctx {
     };
     this.editor.onConnect = (paused) => {
       this.paused = paused;
+      this.updates.notifyEditor();
       this.diskTimes.snapshot();
       if (this.session.active) this.editor.notify("session.begin", { session: this.session.id });
     };

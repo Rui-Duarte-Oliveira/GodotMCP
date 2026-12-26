@@ -1,45 +1,56 @@
 # Godot MCP
 
-An MCP server and Godot 4 addon that let AI agents (Claude Code, Codex, Cursor and others) work
-in your project while you have it open. Live edits use the editor's undo history. Script and
-file writes go straight to disk. The agent can run the game, read logs, inspect live state,
-send input, take screenshots, set breakpoints, profile, run tests and export. Scripts,
-validation, tests, export and docs also work without an open editor.
+<img src="docs/logo.png" alt="Godot MCP" width="128" align="right">
 
-A toolbar indicator shows when the agent is working and lets you stop it. The server listens only
-on localhost, and its file tools stay inside the project and `user://` (exports go to `build/`
-unless you pick another folder). A write fails if the file changed since the agent read it, and
-open scenes with unsaved changes are edited in the editor, not on disk.
+[![Latest release](https://img.shields.io/github/v/release/Rui-Duarte-Oliveira/GodotMCP?label=release)](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/latest)
+[![Godot 4.4–4.8](https://img.shields.io/badge/Godot-4.4%E2%80%934.8-478cbf)](#compatibility)
 
-Before a session first changes or deletes a file, the server backs it up, and
-`godot_session revert` restores those backups. If you edited one of the files after the agent
-wrote it, the revert stops before restoring anything; `force: true` discards your later edits
-too. Save or undo unsaved scene and script edits first, even with `force`.
+Godot MCP connects Claude Code, Codex, Cursor and other MCP clients to the Godot editor
+and your running game. You can ask your agent to edit a scene you have open, set a breakpoint
+in GDScript or run the game and check what happens when you click a button.
 
-Godot 4.8, 4.7 and 4.6 are fully supported. Godot 4.4 and 4.5 cover the core workflows. Standard
-(non-.NET) builds and GDScript projects, on Linux and Windows 10/11 (x64). macOS on Apple silicon
-is experimental.
+Scene edits appear in the editor as you work. You can undo them with Ctrl+Z or stop the
+agent from the toolbar. Script and file writes go straight to disk, with
+[session backups](#working-alongside-the-editor).
 
-**Free for individuals, non-profits and schools**, including solo developers selling their own
-games. Companies and anyone working for one need a [separate agreement](#license).
+**Free for individuals, non-profits and schools**, including solo developers selling their
+own games. Companies and anyone working for a company or paying client need a
+[separate agreement](#license).
 
 ## Install
 
-The [Linux, Windows and macOS archives](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases)
-include the runtime, Godot addon and offline manual. You can also
-[build from source](#build-from-source).
+[Download the latest release](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/latest)
+for Linux or Windows 10/11 (x64), or macOS on Apple silicon (experimental). The archive
+includes the server, Godot addon, offline Godot documentation and agent skill. You don't
+need Node.js.
 
-From the Godot project directory, with `godot-mcp` on your `PATH`, install the addon and
-register the server with Claude Code.
+Use the standard (non-.NET) Godot build with a GDScript project. Godot 4.6 through 4.8
+are fully supported. [Godot 4.4 and 4.5](#compatibility) cover the core workflows.
+
+Unpack the archive and add its folder to your `PATH`. For Claude Code, run these commands
+in the folder containing `project.godot`.
 
 ```bash
 godot-mcp install .
 claude mcp add godot -- godot-mcp
 ```
 
-On Windows, use `godot-mcp.exe` directly. The [installation guide](docs/install.md)
-covers absolute paths, Codex, Cursor and troubleshooting. The archive includes the
-[agent skill](docs/agent-skill/) for working through Godot’s editor and runtime tools.
+Restart Godot if the project was already open. For **Codex** or **Cursor**, run the first
+command and follow the [client setup instructions](docs/install.md#3-your-agent).
+The [installation guide](docs/install.md) also covers Windows paths, the bundled
+[agent skill](docs/agent-skill/) and troubleshooting. You can also [build from source](#build-from-source).
+
+### Checking for updates
+
+The server checks GitHub for a newer stable release in the background and caches the result
+for 24 hours. **You install server updates yourself.** Run `godot-mcp --check-update` to check
+now, or set `GODOT_MCP_CHECK_UPDATES=0` in your MCP client's server environment to turn off
+background checks.
+
+The agent gets a notice once per connection. Godot shows **View release** once per new
+version and prints the highlights and link in **Output**. The notice tells you if the addon
+or agent skills changed. The new server refreshes the installed addon when it opens your
+project. Restart Godot to load it. If you copied the skills, merge any changes from `agent-skill/`.
 
 ## Configuration
 
@@ -104,22 +115,12 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 callable through `godot_ext`, for example cheats, test setups or debug shortcuts for your game.
 `godot_status` names them, so agents find them.
 
-## Verification
-
-The end-to-end suite runs the packaged server against real Godot editors and games.
-It checks file contents, editor state, screenshots, undo and recovery after an interrupted session.
-
-The suite runs on Linux and Windows. GPU, filesystem permissions, window focus and signal
-handling depend on the host. Lightmap baking needs a Vulkan GPU, which the Windows CI runner lacks, so on
-Windows it is checked in local runs only.
-
 ## Compatibility
 
-| Godot | Coverage |
+| Godot | Support |
 | --- | --- |
-| 4.8.x and 4.7.x | Full suite on 4.8 and 4.7.2, on Linux and Windows. |
-| 4.6.x | Full local suite on 4.6.1 before releases. |
-| 4.5.x and 4.4.x | Core workflows. We check that the addon loads on 4.4.1. |
+| 4.8.x, 4.7.x and 4.6.x | Full support where the engine provides the API. |
+| 4.5.x and 4.4.x | Core workflows, including scene editing, GDScript, running games, live inspection and screenshots. |
 
 <details>
 <summary>Differences on Godot 4.4 and 4.5</summary>
@@ -137,12 +138,21 @@ on the next editor save. Open the editor to replace a resource that already has 
   started in the editor, the addon detects a crash but cannot report the signal.
 - Save All and Play check every tab because Godot can rewrite all open scenes.
   On Windows, saving a clean read-only scene can leave a `.tmp` copy beside the unchanged original.
-- Our tests with GUT 9.6 and GdUnit4 6.2 time out. The debugger pause-and-continue
-  test fails in about half of runs. The bundled manual covers 4.6 through 4.8, so 4.4 uses the 4.6 manual.
+- Runs with GUT 9.6 or GdUnit4 6.2 can time out. Pausing and resuming in the debugger
+  can be unreliable. The bundled manual covers 4.6 through 4.8, so 4.4 uses the 4.6 manual.
 
 </details>
 
 ## Working alongside the editor
+
+The agent edits open scenes in Godot, including scenes with unsaved changes. Its file tools
+stay inside the project and `user://` (exports go to `build/` unless you pick another folder).
+A write fails if the file changed since the agent read it.
+
+Before a session first changes or deletes a file, the server backs it up.
+`godot_session revert` restores those backups. If you edited one of the files after the agent
+wrote it, the revert stops before restoring anything. Using `force: true` discards your later
+edits too. Save or undo unsaved scene and script edits first, even with `force`.
 
 ### Session history and disk usage
 
@@ -233,6 +243,7 @@ conflict first because saving a resource can rewrite the scene.
 
 | Task | Limit or workaround |
 | --- | --- |
+| Bake lightmaps | Requires a Vulkan GPU. |
 | Position the editor's 3D camera | Godot exposes focus and view switching but no API for an arbitrary transform. |
 | Resize a game | If `godot_run start` reports `embedded: true`, the editor controls the game size. Use `mode: "process"` for a separate window. |
 | Profile script functions | Start the game from the editor. A separate process cannot reliably connect to the editor debugger for `godot_perf profile`. |

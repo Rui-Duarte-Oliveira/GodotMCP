@@ -1,6 +1,4 @@
-# Normalize line endings in the repository (LF in the object store) AND in
-# working copies: Prettier enforces LF, and Windows checkouts with
-# core.autocrlf=true would otherwise fail `npm run format:check`.
+# Keep LF line endings in working copies, including on Windows.
 * text=auto eol=lf
 
 # Known binary types — never normalize.

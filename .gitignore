@@ -38,13 +38,11 @@ tmp/
 # Lint caches
 .eslintcache
 
-# Godot per-project caches (fixtures and test projects)
+# Godot project caches
 .godot/
 
-# .NET build output (C# fixtures and future packages)
+# .NET build output
 [Bb]in/
-# ...but GdUnit4's command-line runner lives in a bin/ folder.
-!fixtures/test-gdunit/addons/gdUnit4/bin/
 [Oo]bj/
 
 # OS noise

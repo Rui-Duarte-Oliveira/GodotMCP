@@ -9,6 +9,7 @@ import { installCommand, updateAddon } from "./project/install.ts";
 import { stopAllChildren } from "./procs.ts";
 import { createServer } from "./server.ts";
 import { activeTools } from "./tools/index.ts";
+import { checkUpdateCommand } from "./updates.ts";
 import { VERSION } from "./version.ts";
 
 function projectFromArgs(argv: string[]): string | undefined {
@@ -30,6 +31,7 @@ Codex, Cursor, ...) starts it over stdio; you do not run it by hand.
 Usage:
   godot-mcp [project folder]    what the client runs (default: the folder with project.godot)
   godot-mcp install <project>   copy the addon into a Godot project and enable it
+  godot-mcp --check-update      check GitHub now for a newer stable release
   godot-mcp --version           print the version
   godot-mcp --help              print this help
 
@@ -40,6 +42,10 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === "install") {
     process.exitCode = await installCommand(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "--check-update") {
+    process.stdout.write((await checkUpdateCommand()) + "\n");
     return;
   }
   if (argv[0] === "--version" || argv[0] === "-v") {

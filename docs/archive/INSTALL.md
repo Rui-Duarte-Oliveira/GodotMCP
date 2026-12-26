@@ -7,7 +7,7 @@ unpacked folder.
 
 `godot-mcp` (on Windows `godot-mcp.exe`) is an MCP server for Godot 4 projects. An MCP client
 (Claude Code, Codex, Cursor, …) starts it over stdio and talks to it. Do not run it by hand,
-except for `install`, `--version` and `--help`: started by hand, it waits for MCP messages.
+except for `install`, `--check-update`, `--version` and `--help`. Otherwise it waits for MCP messages.
 
 This folder holds:
 
@@ -135,6 +135,14 @@ itself. Without one open, `godot_editor {action: "start"}` opens it; `godot_stat
 
 ## 8. Update and remove
 
+Run `godot-mcp --check-update` to check GitHub now. The server also checks for a newer stable
+release in the background and caches the result for 24 hours. It asks your agent to share
+highlights and a download link once per connection. In Godot, click **View release** on the
+toast or find the link and highlights in **Output**. The editor shows these once per release
+when the server connects. Notices identify changes to the addon and agent skills since your
+server version. The check never downloads or replaces the program. To disable automatic checks, set
+`GODOT_MCP_CHECK_UPDATES=0` in the MCP server environment.
+
 An update is not a clean install. For each project that uses Godot MCP:
 
 1. Replace the program with the new one (on Windows, close your agents first).
@@ -143,7 +151,7 @@ An update is not a clean install. For each project that uses Godot MCP:
    kept in `.godot/mcp/addon-<old version>/`. Further backups get a numeric suffix starting at
    `-2`. While the editor still runs the old copy, `addon` in `godot_status` says to restart it.
    `<godot-mcp> install <project>` updates the addon immediately and prints the backup path.
-3. **The skill** stays manual. Compare the installed `SKILL.md` and `gotchas.md` (or the section
+3. **The skill** stays manual. If it changed, compare the installed `SKILL.md` and `gotchas.md` (or the section
    in `AGENTS.md`) with the new `agent-skill/` files. Keep your local changes and merge in the
    new text.
 4. Restart the Godot editor of that project, so it loads the new addon.

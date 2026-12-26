@@ -15,13 +15,13 @@ Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Ol
 folder of your own:
 
 ```bash
-mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.1-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
+mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.2-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
 ```
 
 On macOS, use the `macos-arm64` archive in that command.
 
 ```powershell
-Expand-Archive godot-mcp-3.3.1-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
+Expand-Archive godot-mcp-3.3.2-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
 ```
 
 The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `INSTALL.md` (a short version of
@@ -30,6 +30,15 @@ this guide), `LICENSE`, `THIRD_PARTY_NOTICES.md` and `agent-skill/`. Check it wi
 
 The program carries its addon and the Godot manual and unpacks them into your cache folder
 (`~/.cache/godot-mcp/`, on macOS `~/Library/Caches/godot-mcp/`, on Windows `%LOCALAPPDATA%\godot-mcp\`) the first time they are needed.
+
+Run `godot-mcp --check-update` to check GitHub immediately, even when automatic checks are
+disabled. It bypasses the 24-hour cache and prints highlights and a download link if a newer
+stable version exists. When the server connects to Godot, the editor shows an update once
+per new version. Click **View release** in the toast or find the link later in **Output**.
+The notice compares the shipped addon and agent skills with your server version, including
+skipped releases. It cannot see edits to your own skill copies. If the skills changed, merge
+the new `agent-skill/` files into the copies you use.
+
 Updating needs no cleanup: replace the program (close your agents first on Windows). An unpacked
 copy that no running server has used for a day is removed when a server next unpacks.
 
@@ -199,7 +208,11 @@ Environment variables: `GODOT_BIN`, `GODOT_PROJECT`, `GODOT_MCP_IDLE_SECONDS`,
   `force`).
 - When the agent's session ends, the server releases the input it holds in games and lets your
   own keyboard and mouse back in (`godot_input block`).
-- No network beyond localhost and no telemetry.
+- No telemetry. The only external request is a background check of the public GodotMCP
+  release on `api.github.com`. It sends no project data or installed version. The server
+  caches the result for 24 hours and includes a notice in the next successful tool response
+  when a newer stable release is available. Offline failures are silent. Set
+  `GODOT_MCP_CHECK_UPDATES=0` in the MCP server environment to disable automatic checks.
 
 ## Troubleshooting
 

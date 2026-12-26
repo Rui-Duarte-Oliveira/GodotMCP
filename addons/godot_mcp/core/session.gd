@@ -14,6 +14,8 @@ var last_toast := ""
 var _bar: HBoxContainer
 var _label: Label
 var _button: Button
+var _update_toast: PanelContainer
+var _update_tag: String = ""
 var _sessions := {}  # peer_id -> {agent, edits, files: {path: true}}
 
 
@@ -37,6 +39,8 @@ func setup(plugin: EditorPlugin, mcp_server: McpServer) -> void:
 
 
 func teardown(plugin: EditorPlugin) -> void:
+	if is_instance_valid(_update_toast):
+		_update_toast.queue_free()
 	if _bar != null:
 		plugin.remove_control_from_container(EditorPlugin.CONTAINER_TOOLBAR, _bar)
 		_bar.queue_free()
@@ -102,6 +106,8 @@ func _on_request_started(peer_id: int, method: String) -> void:
 
 func _on_notified(peer_id: int, method: String, params: Dictionary) -> void:
 	match method:
+		"update.available":
+			_show_update(params)
 		"session.begin":
 			begin(peer_id)
 		"session.end":
@@ -137,3 +143,71 @@ func _refresh() -> void:
 func _toast(message: String) -> void:
 	last_toast = message
 	EditorInterface.get_editor_toaster().push_toast(message)
+
+
+func _show_update(params: Dictionary) -> void:
+	var tag: String = str(params.get("tag", ""))
+	var pattern: RegEx = RegEx.create_from_string("^v[0-9]+[.][0-9]+[.][0-9]+$")
+	if tag == _update_tag or pattern.search(tag) == null:
+		return
+	_update_tag = tag
+
+	# A headless editor can log the update without hiding it from the next visible editor.
+	var cache_dir: String = EditorInterface.get_editor_paths().get_cache_dir()
+	var marker_path: String = cache_dir.path_join("godot-mcp-update.txt")
+	if FileAccess.file_exists(marker_path) and FileAccess.get_file_as_string(marker_path) == tag:
+		return
+	print(params.output)
+	if DisplayServer.get_name() == "headless":
+		return
+
+	var message: String = str(params.get("message", "Godot MCP %s is available." % tag))
+	_show_update_toast(tag, message + "\n" + str(params.components))
+	var marker: FileAccess = FileAccess.open(marker_path, FileAccess.WRITE)
+	if marker:
+		marker.store_string(tag)
+
+
+## EditorToaster only accepts text. Use a temporary panel so the link is a native control.
+func _show_update_toast(tag: String, tooltip: String) -> void:
+	if is_instance_valid(_update_toast):
+		_update_toast.queue_free()
+	_update_toast = PanelContainer.new()
+	_update_toast.name = "McpUpdateToast"
+	var scale: float = EditorInterface.get_editor_scale()
+	var margin: MarginContainer = MarginContainer.new()
+	for side: String in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, int(8 * scale))
+	_update_toast.add_child(margin)
+	margin.add_child(_update_controls(tag, tooltip, scale))
+
+	EditorInterface.get_base_control().add_child(_update_toast)
+	_update_toast.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_update_toast.position += Vector2(-16, 56) * scale
+	_update_toast.get_tree().create_timer(15.0).timeout.connect(_update_toast.queue_free)
+
+
+func _update_controls(tag: String, tooltip: String, scale: float) -> HBoxContainer:
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", int(12 * scale))
+	var label: Label = Label.new()
+	label.text = "Godot MCP %s is available" % tag
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
+	label.tooltip_text = tooltip
+	row.add_child(label)
+
+	var link: LinkButton = LinkButton.new()
+	link.name = "McpReleaseLink"
+	link.text = "View release"
+	link.uri = "https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/tag/" + tag
+	link.tooltip_text = link.uri
+	row.add_child(link)
+
+	var dismiss: Button = Button.new()
+	dismiss.name = "McpDismissUpdate"
+	dismiss.text = "×"
+	dismiss.tooltip_text = "Dismiss"
+	dismiss.flat = true
+	dismiss.pressed.connect(_update_toast.queue_free)
+	row.add_child(dismiss)
+	return row

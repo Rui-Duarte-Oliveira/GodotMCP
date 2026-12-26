@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.3.2] - 2026-12-26
+
+- The server checks GitHub for new stable releases and lets you know in Godot and through
+  your agent. You still install updates yourself.
+- Run `godot-mcp --check-update` to check now. Background checks cache the result for 24 hours.
+  Set `GODOT_MCP_CHECK_UPDATES=0` to disable them.
+- Update notices tell you whether the addon or agent skills changed, even if you skipped a release.
+- The README has a new logo and puts installation instructions near the top.
+
 ## [3.3.1] - 2026-12-24
 
 ### Editor and files
@@ -266,7 +275,6 @@
   commercial games. Companies need a separate written agreement.
 - Build the executable directly from the minified bundle without obfuscation.
 - Build the Linux and Windows downloads with GitHub Actions from the published source.
-- Leave the test suite and its fixtures out of the published source.
 
 ### Fixed
 
@@ -374,8 +382,6 @@
 
 - `scripts/check-binary.mjs` checks the program: `--version`, only protocol bytes on stdout, and
   a `tools/list` equal to the source server's.
-- `GODOT_MCP_BIN=<program>` runs the end-to-end suite against the built program, installing the
-  addon with `<program> install`.
 
 ## [3.0.5] - 2026-11-13
 
@@ -478,8 +484,6 @@ From a review of the agent skill:
 
 ### Fixed
 
-From a bug audit of 3.0.0; each fix has a regression test.
-
 - File safety:
   - `godot_session revert` takes only session ids, so it can no longer delete a folder outside
     the backups; malformed manifests are refused.
@@ -536,8 +540,7 @@ From a bug audit of 3.0.0; each fix has a regression test.
     (`godot_capture movie seconds` up to 600, `godot_perf profile frames` up to 5000, …).
   - The npm package ships `docs/` with the agent skill, and docs/install.md says how to copy it
     from the installed package.
-  - The skill's `godot_exec` file example has its `action`; a unit test checks every documented
-    call against the tool schemas.
+  - The skill's `godot_exec` file example now includes its `action`.
 
 ## [3.0.0] - 2026-10-31
 
@@ -550,9 +553,6 @@ From a bug audit of 3.0.0; each fix has a regression test.
   (docs/install.md).
 - Real desktop input on Windows (`real: true`) through SendInput: keys with scan codes, Unicode
   text, mouse, drag and wheel, sent only to the game window.
-- `scripts/fetch-godot.mjs` downloads and checks the official Godot builds (with `--templates`,
-  the export templates) for Linux or Windows; `scripts/mcp-smoke.mjs` starts an installed server
-  the way an agent does.
 
 ### Fixed
 
@@ -561,8 +561,7 @@ From a bug audit of 3.0.0; each fix has a regression test.
   discovery, docs pages, export output and exported `.exe` builds; Windows crash codes read as
   `0xC0000005`.
 - Without a preset name, export picks the preset for this machine (Windows Desktop on Windows).
-- `npm run tarball` works on a fresh checkout; the GdUnit4 test fixture's `bin/` runner is
-  committed (the .NET `bin/` ignore rule hid it).
+- `npm run tarball` works on a fresh checkout.
 
 ## [2.0.0]
 

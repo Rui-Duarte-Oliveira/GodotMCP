@@ -26,7 +26,11 @@ function fail(message) {
 /** Starts a server over stdio, asks for tools/list and returns { toolsList, stdout lines, stderr }. */
 function ask(command, args) {
   return new Promise((resolveAsk, reject) => {
-    const child = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      cwd,
+      env: { ...process.env, GODOT_MCP_CHECK_UPDATES: "0" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     const lines = [];
     let stderr = "";
     let toolsList;
