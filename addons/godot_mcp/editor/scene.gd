@@ -28,14 +28,15 @@ static func select(root: Node, start: Node, p: Dictionary) -> Array[Node]:
 
 ## Nodes the scene dock shows: own nodes, instance roots, and children of editable instances.
 static func listed(root: Node, n: Node) -> bool:
-	if n.owner == root:
-		return true
+	return edit_owner(root, n) == root
+
+
+## The scene that would store an override, or null for a node without an owner.
+static func edit_owner(root: Node, n: Node) -> Node:
 	var owner: Node = n.owner
-	while owner != null and owner != root:
-		if not root.is_editable_instance(owner):
-			return false
+	while owner != null and owner != root and root.is_editable_instance(owner):
 		owner = owner.owner
-	return owner == root
+	return owner
 
 
 static func matches(n: Node, p: Dictionary) -> bool:

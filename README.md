@@ -46,8 +46,9 @@ chat in your project and ask the agent to install the Godot MCP addon.
 can install the `.mcpb` file directly. Select your project folder and ask the agent to
 install the addon.
 
-**Manual setup** — unpack the archive, add its folder to your `PATH` and run this in the
-folder containing `project.godot`.
+**Manual setup** — unpack the archive and add its folder to your `PATH`. If you already
+have Node.js 24 or newer, you can [install with npm](docs/install.md#npm) instead.
+Then run this in the folder containing `project.godot`.
 
 ```bash
 godot-mcp install .

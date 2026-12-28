@@ -328,21 +328,23 @@ func create(p: Dictionary) -> Variant:
 	var made: Variant = make(ctx, str(p.type), p.get("values", {}))
 	if ctx.is_err(made):
 		return made
-	var old: Resource = load(path) if replace and ResourceLoader.exists(path) else null
+	# Reloading the live object in place must leave the undo copy untouched.
+	var old: Resource = null
+	if replace and ResourceLoader.exists(path):
+		old = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	if replace and old == null:
 		return ctx.err("Cannot load %s for undo; repair it before replacing it." % path)
 	var backup: Dictionary = ctx.check_saves([path])
 	if not backup.is_empty():
 		return backup
 	var uid: int = Common.file_uid(path) if replace else ResourceUID.INVALID_ID
-	var e: Variant = Common.save(ctx, made, path, uid)
+	var e: Variant = _save_new(made, path, uid, replace)
 	if ctx.is_err(e):
 		return e
-	_on_saved(made)
 	var ur: EditorUndoRedoManager = ctx.begin(("replace %s" if replace else "create %s") % path)
-	ur.add_do_method(self, "_save_new", made, path, uid)
+	ur.add_do_method(self, "_save_new", made, path, uid, replace)
 	if old != null:
-		ur.add_undo_method(self, "_save_new", old, path, uid)
+		ur.add_undo_method(self, "_save_new", old, path, uid, true)
 		ur.add_undo_reference(old)
 	else:
 		ur.add_undo_method(self, "_delete_new", path)
@@ -519,9 +521,15 @@ func _on_disk(p: Dictionary) -> Variant:
 	return {"res": disk, "label": path}
 
 
-func _save_new(res: Resource, path: String, uid: int = ResourceUID.INVALID_ID) -> void:
-	if not ctx.is_err(Common.save(ctx, res, path, uid)):
-		_on_saved(res)
+func _save_new(res: Resource, path: String, uid: int, replace: bool) -> Variant:
+	var err: Variant = Common.save(ctx, res, path, uid, replace)
+	if ctx.is_err(err):
+		return err
+	var saved: Resource = load(path) if replace else res
+	if saved == null:
+		return ctx.err("Saved %s but could not reload it; check the editor errors." % path)
+	_on_saved(saved)
+	return null
 
 
 func _delete_new(path: String) -> void:

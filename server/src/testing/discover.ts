@@ -2,7 +2,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fail } from "../errors.ts";
+import { outline } from "../project/gdscript.ts";
 import { within, Project } from "../project/paths.ts";
+import { basePath, ProjectIndex } from "../project/refs.ts";
 
 export type Framework = "gut" | "gdunit" | "builtin";
 
@@ -151,10 +153,30 @@ export function discover(root: string, framework: Framework, paths?: string[]): 
       if (basename(f).startsWith(prefix) && (framework === "builtin" || f.endsWith(suffix))) files.add(f);
     }
   }
-  return [...files]
-    .sort()
-    .map((f) => ({ path: res(f), source: readFileSync(f, "utf8") }))
-    .filter((f) => framework !== "gdunit" || /^extends\s+GdUnitTestSuite\b/m.test(f.source))
-    .map((f) => ({ path: f.path, tests: testNames(f.source) }))
-    .filter((f) => f.tests.length > 0);
+  // Only suites with project-specific bases need the project index.
+  let index: ProjectIndex | undefined;
+  let classes: Map<string, string> | undefined;
+  function isSuite(path: string, source: string): boolean {
+    const seen = new Set<string>();
+    while (!seen.has(path)) {
+      seen.add(path);
+      const { extends: base, class_name } = outline(source);
+      if (base === "GdUnitTestSuite" || class_name === "GdUnitTestSuite") return true;
+      if (!base) return false;
+      index ??= new ProjectIndex(project);
+      const parent = /^["']/.test(base) ? basePath(index, path, base) : (classes ??= index.classNames()).get(base);
+      if (!parent || !parent.startsWith("res://")) return false;
+      path = parent;
+      source = index.cache.get(path) ?? "";
+    }
+    return false;
+  }
+  const found: TestFile[] = [];
+  for (const file of [...files].sort()) {
+    const path = res(file);
+    const source = readFileSync(file, "utf8");
+    const tests = testNames(source);
+    if (tests.length && (framework !== "gdunit" || isSuite(path, source))) found.push({ path, tests });
+  }
+  return found;
 }

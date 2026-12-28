@@ -129,6 +129,22 @@ export function shadowedLines(mask: string, name: string, except?: number): Arra
   return out;
 }
 
+/** Find a typed local in the enclosing blocks, ignoring sibling blocks and other functions. */
+export function localType(lines: string[], line: number, name: string): string | undefined {
+  const declaration = new RegExp(`^\\s*var\\s+${name}\\s*:\\s*([\\w.]+)`);
+  let indent = lines[line]!.search(/\S/);
+  for (let i = line - 1; i >= 0; i--) {
+    const text = lines[i]!;
+    const depth = text.search(/\S/);
+    if (depth < 0 || depth > indent) continue;
+    if (depth === 0 || /^\s*(?:static\s+)?func\b/.test(text)) break;
+    indent = depth;
+    const match = declaration.exec(text);
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
 /** The parameter text of a signature whose "(" is at `open` on line `i`, and the line its ")" is on. */
 function signature(lines: string[], i: number, open: number): { params: string; end: number } {
   let depth = 0;

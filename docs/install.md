@@ -44,7 +44,7 @@ codex plugin add godot-mcp@godot-tools
 
 ## MCP bundle
 
-If your client supports local binary MCP bundles, install `godot-mcp-3.3.3.mcpb` from
+If your client supports local binary MCP bundles, install `godot-mcp-3.3.4.mcpb` from
 [Releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases) through the client.
 The bundle includes the programs for all three systems. You can skip steps 1–3 below.
 In [Claude Desktop](https://support.claude.com/en/articles/10949351-get-started-with-local-mcp-servers-on-claude-desktop),
@@ -59,6 +59,30 @@ use **Install Extension** in the advanced extension settings.
 To update, install the new bundle through the same client. If the client doesn't support
 bundles or you want the smaller download for your system, use the archive below.
 
+## npm
+
+With Node.js 24 or newer, install the server from the GitHub release. Run the second
+command in the folder containing `project.godot`.
+
+```bash
+npm install -g https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/latest/download/godot-mcp-npm.tgz
+godot-mcp install .
+```
+
+Restart Godot if it was open. Use `godot-mcp` as your [client's command](#3-your-agent).
+Run the same npm install command to update. For `--install-plugin`, use the
+[native archive](#codex-and-chatgpt-desktop).
+
+To try a specific release without a global install, set the client's command to `npx`
+and pass these arguments. Replace the last one with your project folder.
+
+```json
+["--yes", "https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/download/v3.3.4/godot-mcp-npm.tgz", "/path/to/project"]
+```
+
+Ask the agent to install the addon. If your client can't launch npm commands on
+Windows, use the archive below.
+
 ## 1. The program
 
 Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases),
@@ -67,13 +91,13 @@ Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Ol
 folder of your own:
 
 ```bash
-mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.3-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
+mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.4-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
 ```
 
 On macOS, use the `macos-arm64` archive in that command.
 
 ```powershell
-Expand-Archive godot-mcp-3.3.3-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
+Expand-Archive godot-mcp-3.3.4-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
 ```
 
 The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `INSTALL.md` (a short version of

@@ -1,9 +1,9 @@
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { sectionKeys } from "./cfg.ts";
-import { codeMask, outline, replaceIdentifier } from "./gdscript.ts";
+import { codeMask, localType, outline, replaceIdentifier, shadowedLines } from "./gdscript.ts";
 import { unquoteGodot } from "./literal.ts";
-import { isBinary, movePaths, ProjectIndex } from "./refs.ts";
+import { basePath, isBinary, movePaths, ProjectIndex } from "./refs.ts";
 import { ext, REF_EXTS } from "./scan.ts";
 import { extResources, nodePath, parseSections, removeAttr, resourceId, type Section, setAttr } from "./tscn.ts";
 
@@ -79,7 +79,7 @@ function clip(line: string): string {
   return t.length > 100 ? `${t.slice(0, 100)}…` : t;
 }
 
-const scenes = (index: ProjectIndex) => index.files.filter((f) => /\.(tscn|tres)$/.test(f));
+const scenes = (index: ProjectIndex) => index.files.filter((f) => /\.(tscn|tres)$/i.test(f));
 export const scripts = (index: ProjectIndex) => index.files.filter((f) => ext(f) === "gd");
 
 function extTarget(index: ProjectIndex, e: { path?: string; uid?: string } | undefined): string | undefined {
@@ -91,16 +91,21 @@ function extTarget(index: ProjectIndex, e: { path?: string; uid?: string } | und
 export function sceneMaps(index: ProjectIndex, sections: Section[]) {
   const ext = extResources(sections);
   const scriptOf = new Map<string, string>();
+  const embedded = new Map<Section, string>();
   const instanceOf = new Map<string, string>();
   for (const s of sections) {
-    if (s.tag !== "node" && s.tag !== "resource") continue;
-    const path = s.tag === "node" ? nodePath(s) : ".";
+    if (s.tag !== "node" && s.tag !== "resource" && s.tag !== "sub_resource") continue;
     const script = extTarget(index, ext.get(resourceId(s.props.find((p) => p.key === "script")?.value) ?? ""));
+    if (s.tag === "sub_resource") {
+      if (script) embedded.set(s, script);
+      continue;
+    }
+    const path = s.tag === "node" ? nodePath(s) : ".";
     if (script) scriptOf.set(path, script);
     const inst = extTarget(index, ext.get(resourceId(s.attrs.instance) ?? ""));
     if (inst) instanceOf.set(path, inst);
   }
-  return { scriptOf, instanceOf };
+  return { scriptOf, instanceOf, embedded };
 }
 
 function rootScript(index: ProjectIndex, scene: string): string | undefined {
@@ -304,7 +309,8 @@ export function family(plan: Plan, script: string): { members: Set<string>; name
     }
     for (const [file, o] of info) {
       if (members.has(file) || !o.extends) continue;
-      const base = o.extends.replace(/^"|"$/g, "");
+      const base = /^["']/.test(o.extends) ? basePath(plan.index, file, o.extends) : o.extends;
+      if (!base) continue;
       if (members.has(base) || names.includes(base)) {
         members.add(file);
         grew = true;
@@ -345,9 +351,16 @@ function renameMember(
   handles: string[],
   own: boolean,
   after = "",
+  propertyCalls?: RegExp,
 ): void {
   const text = plan.get(file);
   const mask = codeMask(text);
+  const lines = mask.split("\n");
+  const declaration = file === script ? outline(text).lines[name] : undefined;
+  const shadowed = own ? shadowedLines(mask, name, declaration && declaration - 1) : [];
+  const lineAt = (at: number) => mask.slice(0, at).split("\n").length - 1;
+  const hidden = (line: number, self = false) =>
+    shadowed.some(([a, b]) => a <= line && line <= b && (!self || /^\s*class\s/.test(lines[a]!)));
   const known = new Set(handles);
   if (own) known.add("self");
   for (const m of text.matchAll(/\bconst\s+(\w+)\s*:?=\s*(?:pre)?load\(\s*"([^"]*)"\s*\)/g))
@@ -358,19 +371,28 @@ function renameMember(
     set.add((m[2] ?? m[3])!);
     types.set(m[1]!, set);
   }
-  const isKnown = (receiver: string) =>
-    known.has(receiver) || [...(types.get(receiver) ?? ["?"])].every((t) => known.has(t));
+  const isKnown = (receiver: string, line: number) => {
+    if (receiver === "self") return own && !hidden(line, true);
+    const local = localType(lines, line, receiver);
+    if (local) return known.has(local);
+    return known.has(receiver) || [...(types.get(receiver) ?? ["?"])].every((t) => known.has(t));
+  };
   const hits: number[] = [];
   const skipped: number[] = [];
   for (const m of mask.matchAll(new RegExp(`(?<![\\w$%^])${name}(?!\\w)${after}`, "g"))) {
     const before = mask.slice(0, m.index).trimEnd();
     if (!before.endsWith(".")) {
-      if (own) hits.push(m.index);
+      if (own && !hidden(lineAt(m.index))) hits.push(m.index);
       continue;
     }
     const receiver = /(?:\(\s*\w+\s+as\s+(\w+)\s*\)|(?<![\w.$%/^])(\w+))$/.exec(before.slice(0, -1).trimEnd());
     const r = receiver?.[1] ?? receiver?.[2];
-    (r !== undefined && isKnown(r) ? hits : skipped).push(m.index);
+    (r !== undefined && isKnown(r, lineAt(m.index)) ? hits : skipped).push(m.index);
+  }
+  if (propertyCalls) {
+    for (const m of text.matchAll(propertyCalls))
+      if (!hidden(lineAt(m.index), true)) hits.push(m.index + m[1]!.length + 1);
+    hits.sort((a, b) => a - b);
   }
   let next = text;
   for (const at of hits.reverse()) next = next.slice(0, at) + to + next.slice(at + name.length);
@@ -389,7 +411,8 @@ function scriptedSections(
   const out: Array<{ file: string; section: Section; instance: boolean }> = [];
   for (const file of scenes(plan.index)) {
     const sections = parseSections(plan.get(file));
-    const { scriptOf, instanceOf } = sceneMaps(plan.index, sections);
+    const { scriptOf, instanceOf, embedded } = sceneMaps(plan.index, sections);
+    for (const [section, script] of embedded) if (members.has(script)) out.push({ file, section, instance: false });
     for (const s of sections) {
       if (s.tag !== "node" && s.tag !== "resource") continue;
       const path = s.tag === "node" ? nodePath(s) : ".";
@@ -453,8 +476,9 @@ export async function renameSignal(
     }
   }
   for (const { file, section } of scriptedSections(plan, members)) {
+    if (section.tag !== "node") continue;
     const sections = parseSections(plan.get(file));
-    const nodePathOf = section.tag === "node" ? nodePath(section) : ".";
+    const nodePathOf = nodePath(section);
     for (const c of sections.filter(
       (s) => s.tag === "connection" && s.attrs.signal === name && s.attrs.from === nodePathOf,
     )) {
@@ -523,8 +547,7 @@ export async function renameProperty(
     const text = plan.get(file);
     if (!text.includes(name)) continue;
     if (members.has(file)) {
-      renameMember(plan, file, script, name, to, reach, true);
-      plan.set(file, plan.get(file).replace(strings, `$1"${to}"`));
+      renameMember(plan, file, script, name, to, reach, true, "", strings);
     } else if (mentions(text, script, reach)) {
       renameMember(plan, file, script, name, to, reach, false);
     } else if (new RegExp(`\\.${name}\\b`).test(codeMask(text))) {

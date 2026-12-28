@@ -5,17 +5,29 @@
 //  - stdout carries only JSON-RPC lines (a stray warning there would break every client);
 //  - `tools/list` is byte for byte what the source server answers.
 // Usage: node scripts/check-binary.mjs [path to the program]   (default dist/godot-mcp[.exe])
+//        node scripts/check-binary.mjs --npm <local install prefix>
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { VERSION } from "../server/src/version.ts";
 
 const root = resolve(import.meta.dirname, "..");
-const program = resolve(
-  process.argv[2] ?? join(root, "dist", process.platform === "win32" ? "godot-mcp.exe" : "godot-mcp"),
-);
+const npm = process.argv[2] === "--npm";
+const program = npm
+  ? process.execPath
+  : resolve(process.argv[2] ?? join(root, "dist", process.platform === "win32" ? "godot-mcp.exe" : "godot-mcp"));
+const args = [];
+if (npm) {
+  const { name, bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const installed = resolve(process.argv[3], "node_modules", name);
+  args.push(join(installed, bin["godot-mcp"]));
+  for (const file of ["LICENSE", "THIRD_PARTY_NOTICES.md", "docs-data/catalog.json", "docs/agent-skill/SKILL.md"]) {
+    assert.deepEqual(readFileSync(join(installed, file)), readFileSync(join(root, file)), file);
+  }
+}
 const cwd = mkdtempSync(join(tmpdir(), "godot-mcp-check-"));
 
 function fail(message) {
@@ -71,14 +83,14 @@ function ask(command, args) {
 }
 
 try {
-  const version = execFileSync(program, ["--version"], { cwd, encoding: "utf8" }).trim();
+  const version = execFileSync(program, [...args, "--version"], { cwd, encoding: "utf8" }).trim();
   if (version !== VERSION) fail(`--version printed "${version}", expected ${VERSION}.`);
-  const help = execFileSync(program, ["--help"], { cwd, encoding: "utf8" });
+  const help = execFileSync(program, [...args, "--help"], { cwd, encoding: "utf8" });
   if (!/install <project>/.test(help) || !help.includes("--version")) fail(`--help printed: ${help.slice(0, 200)}`);
   const stage = join(root, "dist", "build", "archive");
-  if (existsSync(stage) && !existsSync(join(stage, "INSTALL.md"))) fail(`${stage} has no INSTALL.md.`);
+  if (!npm && existsSync(stage) && !existsSync(join(stage, "INSTALL.md"))) fail(`${stage} has no INSTALL.md.`);
 
-  const built = await ask(program, []);
+  const built = await ask(program, args);
   const source = await ask(process.execPath, [join(root, "server", "src", "main.ts")]);
   for (const [name, run] of [
     ["program", built],
@@ -98,6 +110,12 @@ try {
     fail(`the program warns on stderr: ${built.stderr.slice(0, 300)}`);
   if (built.toolsList && built.toolsList !== source.toolsList)
     fail("tools/list of the program differs from the source server's.");
+  if (npm) {
+    writeFileSync(join(cwd, "project.godot"), "config_version=5\n");
+    execFileSync(program, [...args, "install", "."], { cwd, stdio: "pipe" });
+    assert.ok(readFileSync(join(cwd, "addons/godot_mcp/plugin.cfg"), "utf8").includes(`version="${VERSION}"`));
+    assert.match(readFileSync(join(cwd, "project.godot"), "utf8"), /res:\/\/addons\/godot_mcp\/plugin\.cfg/);
+  }
   if (!process.exitCode)
     console.log(
       `check-binary: ok (${program}, ${VERSION}, tools/list ${Buffer.byteLength(built.toolsList ?? "")} bytes)`,

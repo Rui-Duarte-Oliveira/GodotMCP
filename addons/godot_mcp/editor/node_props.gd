@@ -307,6 +307,15 @@ func default_value(root: Node, n: Node, prop: String, cache: Dictionary) -> Vari
 ## Property info for "prop" or "prop:sub", or an error Dictionary with a "did you mean". A script
 ## that cannot reload blocks an edit. A read still gets the value the editor has.
 func _info(root: Node, n: Node, prop: String, editing: bool = true) -> Dictionary:
+	if editing and n != root:
+		var owner: Node = SceneOps.edit_owner(root, n)
+		if owner == null:
+			return ctx.err("Assign an owner to %s before editing its properties." % ctx.rel(root, n))
+		if owner != root:
+			return ctx.err(
+				'Enable godot_node editable on "%s" or edit %s directly to save this change.'
+				% [ctx.rel(root, owner), owner.scene_file_path]
+			)
 	var base: String = prop.get_slice(":", 0)
 	var checked: Dictionary = ctx.check_script(n, base)
 	var info: Dictionary = Value.property_info(n, base)

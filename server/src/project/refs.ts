@@ -114,6 +114,12 @@ export function folderOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/") + 1);
 }
 
+/** A quoted extends path is relative to the declaring script unless it names a path or UID in full. */
+export function basePath(index: ProjectIndex, from: string, quoted: string): string | undefined {
+  const path = quoted.slice(1, -1);
+  return path.includes("://") ? index.resolve(path) : joinRes(folderOf(from), path);
+}
+
 /** The relative path (a/b, ../a) from folder `dir` to res:// path `to`. */
 export function relativeRes(dir: string, to: string): string {
   const from = segments(dir);

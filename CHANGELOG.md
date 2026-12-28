@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.3.4] - 2026-12-28
+
+### Saved values and links
+
+- `godot_refactor property` also renames the values stored in resources embedded in a `.tscn` or
+  `.tres`. They fell back to the script's default before, and the next save removed them from the file.
+- Renaming a property leaves a nested class's member of the same name alone, and follows the type
+  of a local variable in each function.
+- `godot_resource create` with `replace: true` keeps open scenes linked to the file. They kept the old
+  resource before, and the next save stored that copy inside the scene. While the editor has the old
+  resource loaded, replacing it with another type or script is refused; close the editor first.
+- `godot_node set` and `reset` refuse a node inside an instance whose children are not editable,
+  because Godot would not save the change. They reported success before. The error names the instance
+  for `godot_node editable` and the scene to edit instead.
+- A headless save that restores UIDs no longer overwrites and removes a file that happens to be named
+  like the saved file with `.mcp-tmp` added.
+
+### Tests
+
+- `godot_test` finds GdUnit4 suites that extend `GdUnitTestSuite` through your own base classes.
+  Discovery left them out before, and a run with `name` skipped them without a warning, so it could
+  pass while one of them failed.
+
+### Installation
+
+- With Node.js 24 or newer, you can [install Godot MCP with npm](https://github.com/Rui-Duarte-Oliveira/GodotMCP/blob/v3.3.4/docs/install.md#npm)
+  or use it directly from your MCP client with `npx`.
+
 ## [3.3.3] - 2026-12-28
 
 - Save your work before you hand the project to an agent, and wait until it finishes before you

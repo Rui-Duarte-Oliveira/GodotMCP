@@ -1,10 +1,21 @@
 {
-  "name": "godot-mcp",
-  "version": "3.3.3",
-  "private": true,
+  "name": "@rui-duarte-oliveira/godot-mcp",
+  "version": "3.3.4",
   "description": "MCP server for the Godot editor and games: scenes, scripts, resources, run, debug, test and export",
   "license": "SEE LICENSE IN LICENSE",
   "author": "Rui Duarte Pinto Oliveira",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rui-Duarte-Oliveira/GodotMCP.git"
+  },
+  "keywords": [
+    "godot",
+    "godot4",
+    "gdscript",
+    "mcp",
+    "mcp-server"
+  ],
+  "mcpName": "io.github.Rui-Duarte-Oliveira/godot-mcp",
   "type": "module",
   "engines": {
     "node": ">=24"

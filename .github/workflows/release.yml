@@ -1,4 +1,4 @@
-# Publish the native archives and MCP bundle only after all three systems can use them.
+# Check the native archives, MCP bundle and npm package on all three systems.
 # Registry publication runs last so a registry outage can't block the GitHub release.
 name: release
 
@@ -56,12 +56,17 @@ jobs:
           path: dist
           merge-multiple: true
       - run: node scripts/build-mcpb.mjs
+      - name: Pack the public source for npm
+        run: |
+          file="$(npm pack --silent --ignore-scripts)"
+          mv "$file" dist/godot-mcp-npm.tgz
       - uses: actions/upload-artifact@v4
         with:
-          name: mcpb
+          name: packages
           path: |
             dist/*.mcpb
             dist/server.json
+            dist/godot-mcp-npm.tgz
           compression-level: 0
           if-no-files-found: error
 
@@ -80,9 +85,14 @@ jobs:
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v4
         with:
-          name: mcpb
+          name: packages
           path: dist
       - run: node scripts/check-mcpb.mjs
+      - name: Install and check the npm package
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-test" --ignore-scripts --no-audit ./dist/godot-mcp-npm.tgz
+          node scripts/check-binary.mjs --npm "$RUNNER_TEMP/npm-test"
 
   publish:
     needs: check-bundle
@@ -110,6 +120,24 @@ jobs:
           node scripts/release-components.mjs >> notes.md
           gh release create "$GITHUB_REF_NAME" dist/godot-mcp-* --repo "$GITHUB_REPOSITORY" --title "Godot MCP $version" --notes-file notes.md
 
+  npm:
+    needs: publish
+    if: vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - run: npm publish ./dist/godot-mcp-npm.tgz --access public
+
   registry:
     needs: publish
     runs-on: ubuntu-latest
@@ -118,7 +146,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: mcpb
+          name: packages
       - name: Publish the listing to the official MCP Registry
         run: |
           curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.44/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz

@@ -347,11 +347,18 @@ static func is_default(obj: Object, script: Script, name: String, value: Variant
 ## Saves `res` to `path` and tells the editor filesystem. `uid`, when valid, is the uid the file
 ## must keep: a save outside the editor drops it. Returns null or an error.
 static func save(
-	ctx: Object, res: Resource, path: String, uid: int = ResourceUID.INVALID_ID
+	ctx: Object,
+	res: Resource,
+	path: String,
+	uid: int = ResourceUID.INVALID_ID,
+	replace: bool = false
 ) -> Variant:
 	path = ctx.normalize_path(path)
 	if not path.get_extension().to_lower() in ["tres", "res"]:
 		return ctx.err("Save resources as .tres or .res, not %s." % path.get_file())
+	var live: Resource = ResourceLoader.get_cached_ref(path) if replace else null
+	if live != null and (live.get_class() != res.get_class() or live.get_script() != res.get_script()):
+		return ctx.err("Replacing %s would detach its loaded users; close the editor first." % path)
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	var err: Error = ResourceSaver.save(res, path)
 	if err != OK:
@@ -359,7 +366,21 @@ static func save(
 	err = restore_uids(path, uid)
 	if err != OK:
 		return ctx.err("Could not keep the uids in %s (%s)." % [path, error_string(err)])
-	if res.resource_path != path:
+	# A path takeover would turn the old object into a built-in resource on the next scene save.
+	if live != null:
+		# CACHE_MODE_REPLACE leaves old values for defaults omitted from the file.
+		# Read a separate copy so later edits cannot mutate the undo or redo snapshot.
+		var fresh: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+		if fresh == null:
+			return ctx.err("Saved %s but could not refresh its users; reopen the editor." % path)
+		live.reset_state()
+		for key: StringName in live.get_meta_list():
+			live.remove_meta(key)
+		for info: Dictionary in fresh.get_property_list():
+			if int(info.usage) & PROPERTY_USAGE_STORAGE and not str(info.name) in SKIP_PROPS:
+				live.set(info.name, fresh.get(info.name))
+		live.emit_changed()
+	elif not replace and res.resource_path != path:
 		res.take_over_path(path)
 	# Without an editor (core/headless.gd) there is no filesystem dock to tell.
 	if Engine.is_editor_hint():
@@ -395,13 +416,20 @@ static func restore_uids(path: String, uid: int) -> Error:
 	if restored == text:
 		return OK
 	# Replace the file only once the new one is complete.
-	var tmp: String = path + ".mcp-tmp"
+	var tmp: String = path.get_base_dir().path_join(
+		".mcp-" + Crypto.new().generate_random_bytes(12).hex_encode() + ".tmp"
+	)
+	if FileAccess.file_exists(tmp):
+		return ERR_ALREADY_EXISTS
 	var f: FileAccess = FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
 		return FileAccess.get_open_error()
 	f.store_string(restored)
+	f.flush()
 	var err: Error = f.get_error()
 	f.close()
+	if err == OK and FileAccess.get_file_as_string(tmp) != restored:
+		err = ERR_FILE_CANT_WRITE
 	if err == OK:
 		err = DirAccess.rename_absolute(tmp, path)
 	if err != OK:
