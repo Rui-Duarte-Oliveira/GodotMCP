@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { capturePath, finishCapture } from "../project/storage.ts";
 import { z } from "zod";
-import { editorEdit, savingScenes, sceneOrCurrent } from "../editor/saving.ts";
+import { editorEdit, savingScenes, sceneToSave } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
 import { startEditor, stopEditor } from "../editor/launch.ts";
 import { scriptClasses } from "../lsp/connect.ts";
@@ -53,7 +53,7 @@ export default defineTool({
       run: async ({ headless }, ctx) => startEditor(ctx, { headless: headless ?? false }),
     },
     stop: {
-      desc: "Close the project's editor like its close button and wait until it is gone. Use save for scenes, resources and project scripts. Discard applies to scenes and resources only. Resolve script conflicts in the editor first. force kills an editor that does not answer or quit, or ends a headless import instead.",
+      desc: "Close the project's editor like its close button and wait until it is gone. Use save for scenes, resources and project scripts. Discard applies to scenes and resources only. Resolve script conflicts and an unsaved_action in the editor first. Refused while a script check of this server uses the editor; agree with agents on other servers. force stops a running game and kills an editor that does not answer, or that agreed to quit and hangs (never one that refuses or shows a dialog), or ends a headless import instead.",
       params: { save: z.boolean().optional(), discard: z.boolean().optional(), force: z.boolean().optional() },
       example: { save: true },
       run: async (a, ctx) => {
@@ -62,7 +62,7 @@ export default defineTool({
       },
     },
     restart: {
-      desc: "Stop and start the editor again (same headless mode unless given): clears stale script classes, autoloads and language-server state. Takes stop's save/discard/force.",
+      desc: "Stop and start the editor again (same headless mode unless given): clears stale script classes, autoloads and language-server state. Takes stop's save/discard/force and is refused for the same reasons.",
       params: {
         save: z.boolean().optional(),
         discard: z.boolean().optional(),
@@ -79,6 +79,7 @@ export default defineTool({
           pid: started.pid,
           ...(stopped.pid ? { old_pid: stopped.pid } : {}),
           ...(stopped.saved ? { saved: stopped.saved } : {}),
+          ...(stopped.killed ? { killed: true } : {}),
           ...(stopped.note ? { note: stopped.note } : {}),
         };
       },
@@ -98,11 +99,16 @@ export default defineTool({
     },
     state: {
       params: {},
-      desc: "Open and dirty scenes, unsaved_scripts, unsaved_resources, changed_on_disk, missing scene files, current scene, screen, selection and playing scene.",
-      run: async (_a, ctx) => {
-        const state = await ctx.editor.call<{ open: string[] } & Record<string, unknown>>("editor.state");
-        const missing = state.open.filter((path) => path.startsWith("res://") && !existsSync(ctx.project.abs(path)));
-        return missing.length ? { ...state, missing } : state;
+      desc: "Number of open scenes (verbose: their paths too), dirty scenes, unsaved_scripts, unsaved_resources, unsaved_action (a resource change made outside MCP), changed_on_disk, missing scene files, current scene, screen, selection and playing scene.",
+      run: async ({ verbose }, ctx) => {
+        const { open, ...state } = await ctx.editor.call<{ open: string[] } & Record<string, unknown>>("editor.state");
+        const missing = open.filter((path) => path.startsWith("res://") && !existsSync(ctx.project.abs(path)));
+        return {
+          open_count: open.length,
+          ...(verbose ? { open } : {}),
+          ...state,
+          ...(missing.length ? { missing } : {}),
+        };
       },
     },
     dialog: {
@@ -129,7 +135,10 @@ export default defineTool({
       desc: "Save a scene open in the editor; lists other files written with it (also_saved). close: true closes it again if the agent opened it (4.5+).",
       params: { scene, overwrite: z.boolean().optional(), close: z.boolean().optional() },
       edits: true,
-      run: async (args, ctx) => saveAndRemember(ctx, "editor.save", args, [await sceneOrCurrent(ctx, args.scene)]),
+      run: async (args, ctx) => {
+        const path = await sceneToSave(ctx, args.scene);
+        return saveAndRemember(ctx, "editor.save", { ...args, scene: path }, [path]);
+      },
     },
     save_all: {
       desc: "Save every open scene; lists other files written with them (also_saved). close: true closes the scenes the agent opened (4.5+).",
@@ -185,7 +194,7 @@ export default defineTool({
     },
     redo: { params: {}, desc: "Redo the next action; returns its name.", editor: "editor.redo" },
     rescan: {
-      desc: "Rescan the filesystem: register new classes, reload changed scripts and wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded, changed on disk without being loaded, and failed_scripts that could not reload; conflicts: scripts changed both on disk and in the script editor. For scripts alone godot_validate is enough.",
+      desc: "Rescan the filesystem: register new classes and wait until new or changed assets are imported (load() works right after). Lists what was imported, reloaded (shaders), changed on disk without being loaded, and failed_scripts that do not compile; conflicts: scripts changed both on disk and in the script editor. A changed script the editor has loaded needs restart instead.",
       params: {},
       long: true,
       run: async (_a, ctx) => {

@@ -14,6 +14,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import { log, type Ctx } from "../context.ts";
@@ -22,7 +23,18 @@ import { fail, ToolError } from "../errors.ts";
 import { stripAnsi as strip } from "../godot-text.ts";
 import { runToEnd, type RunResult } from "../procs.ts";
 import { DAY } from "../project/storage.ts";
-import { BUILTIN_RUNNER, discover, GDUNIT_CLI, GUT_CLI, gutConfig, testDirs, type Framework } from "./discover.ts";
+import { brokenGdunitFiles, brokenGutFiles, hiddenErrors, parseLoadErrors } from "./broken.ts";
+import {
+  BUILTIN_RUNNER,
+  discover,
+  GDUNIT_CLI,
+  GUT_CLI,
+  gutConfig,
+  isUnder,
+  testDirs,
+  withoutCovered,
+  type Framework,
+} from "./discover.ts";
 import {
   aggregateRuns,
   cleanMessage,
@@ -38,7 +50,8 @@ import {
 export type { TestResult } from "./report.ts";
 
 export interface RunArgs {
-  path?: string;
+  /** Existing res:// scripts and folders. */
+  paths?: string[];
   name?: string;
   timeout?: number;
   verbose?: boolean;
@@ -202,13 +215,19 @@ function tail(result: RunResult, n = 6): string {
     .join(" | ");
 }
 
+/** What a runner without results left: its last lines, after a script that did not load if no test had started. */
+function leftBehind(result: RunResult, framework: Framework): string {
+  const error = lastStarted(result.stdout, framework) ? undefined : parseLoadErrors(result.stderr)[0]?.result;
+  return error ? `${error.test} ${error.message}${error.at ? ` (${error.at})` : ""} | ${tail(result)}` : tail(result);
+}
+
 function lastStarted(output: string, framework: Framework): string | undefined {
   const text = strip(output);
   if (framework === "gdunit") {
     const m = [...text.matchAll(/^[ \t]*(res:\/\/.+?\.gd) > (.+?) STARTED/gm)].at(-1);
     return m ? `${m[1]}::${m[2]}` : undefined;
   }
-  const scripts = [...text.matchAll(/^(res:\/\/.+\.gd)\s*$/gm)].at(-1);
+  const scripts = [...text.matchAll(/^(res:\/\/.+\.gd)\s*$/gim)].at(-1);
   const test = [...text.slice(scripts?.index).matchAll(/^\* (test_\w+)/gm)].at(-1);
   return scripts && test ? `${scripts[1]}::${test[1]}` : undefined;
 }
@@ -245,21 +264,27 @@ function withOutput(results: TestResult[], output: Map<string, string[]>): TestR
 async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): Promise<Run> {
   const out = join(dir, "results.xml");
   const cli = ["-s", `res://${GUT_CLI}`, "-gexit", "-gdisable_colors", `-gjunit_xml_file=${out}`];
-  if (args.path && statSync(ctx.project.abs(args.path)).isDirectory())
-    cli.push("-gconfig=", `-gdir=${args.path}`, "-ginclude_subdirs");
-  else if (args.path) cli.push("-gconfig=", `-gtest=${args.path}`);
-  else if (!gutConfig(ctx.project.root)) {
-    const dirs = testDirs(ctx.project.root);
-    if (!dirs.length) fail("No res://test or res://tests folder; pass `path` or add a .gutconfig.json with dirs.");
-    cli.push("-gconfig=", `-gdir=${dirs.map((d) => `res://${d}`).join(",")}`, "-ginclude_subdirs");
+  let paths = args.paths;
+  if (!paths && !gutConfig(ctx.project.root)) {
+    paths = testDirs(ctx.project.root).map((d) => `res://${d}`);
+    if (!paths.length) fail("No res://test or res://tests folder; pass `path` or add a .gutconfig.json with dirs.");
+  }
+  if (paths) {
+    // GUT skips a script it already has. Its arguments cannot hold paths with commas, but a config can.
+    const isDir = (p: string) => statSync(ctx.project.abs(p)).isDirectory();
+    const config = { dirs: paths.filter(isDir), tests: paths.filter((p) => !isDir(p)), include_subdirs: true };
+    writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+    cli.push(`-gconfig=res://.godot/mcp/test/${basename(dir)}/config.json`);
   }
   if (args.name) cli.push(`-gunit_test_name=${args.name}`);
   const result = await runProcess(ctx, cli, timeoutS, "gut", dir);
-  if (!existsSync(out)) throw new RunCrash(`GUT did not write results (exit code ${result.code}): ${tail(result)}`);
+  if (!existsSync(out))
+    throw new RunCrash(`GUT did not write results (exit code ${result.code}): ${leftBehind(result, "gut")}`);
   const parsed = parseJunit(readFileSync(out, "utf8"), (tag) => `res://${attr(tag, "name") ?? "?"}`);
   // -gunit_test_name matches substrings; GUT reports the others as pending, so drop them.
   const kept = args.name ? parsed.filter((r) => r.test.endsWith(`::${args.name}`) || r.status !== "skipped") : parsed;
-  const results = withOutput(kept, parseGutOutput(result.stdout));
+  const broken = brokenGutFiles(ctx, result, kept, args.name);
+  const results = [...withOutput(kept, parseGutOutput(result.stdout)), ...broken];
   const warning = exitWarning("gut", result.code, results.filter((r) => r.status === "failed").length);
   return { results, notes: [], ...(warning ? { exitCode: result.code!, warning } : {}) };
 }
@@ -267,16 +292,13 @@ async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): P
 async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): Promise<Run> {
   const reportDir = `.godot/mcp/test/${basename(dir)}`;
   const cli = ["-s", `res://${GDUNIT_CLI}`, "--ignoreHeadlessMode", "-c", "-rd", reportDir, "-rc", "1"];
-  const files = discover(ctx.project.root, "gdunit");
-  let targets = args.path ? [args.path] : testDirs(ctx.project.root).map((d) => `res://${d}`);
+  let targets = args.paths
+    ? withoutCovered(ctx.project, args.paths)
+    : testDirs(ctx.project.root).map((d) => `res://${d}`);
   if (args.name) {
-    const withTest = files.filter(
-      (f) => f.tests.includes(args.name!) && (!args.path || f.path === args.path || f.path.startsWith(`${args.path}/`)),
-    );
+    const withTest = discover(ctx.project.root, "gdunit", args.paths).filter((f) => f.tests.includes(args.name!));
     if (!withTest.length)
-      fail(
-        `No GdUnit4 test named ${args.name}${args.path ? ` in ${args.path}` : ""}; see godot_test {action: "discover"}.`,
-      );
+      fail(`No GdUnit4 test named ${args.name}${inPaths(args)}; see godot_test {action: "discover"}.`);
     targets = withTest.map((f) => f.path);
     for (const f of withTest) {
       const suite = f.path.slice(f.path.lastIndexOf("/") + 1).replace(/\.gd$/, "");
@@ -289,8 +311,12 @@ async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string)
   const reports = existsSync(dir) ? readdirSync(dir).filter((d) => d.startsWith("report_")) : [];
   const report = reports.sort().at(-1);
   const xml = report ? join(dir, report, "results.xml") : "";
-  if (!xml || !existsSync(xml))
-    throw new RunCrash(`GdUnit4 did not write results (exit code ${result.code}): ${tail(result)}`);
+  if (!xml || !existsSync(xml)) {
+    const broken = brokenGdunitFiles(result.stderr);
+    if (broken.length)
+      return { results: broken, notes: ["GdUnit4 runs no tests while a file in the selection does not compile."] };
+    throw new RunCrash(`GdUnit4 did not write results (exit code ${result.code}): ${leftBehind(result, "gdunit")}`);
+  }
   const console = parseGdunitConsole(result.stdout);
   const parsed = parseJunit(
     readFileSync(xml, "utf8"),
@@ -321,9 +347,9 @@ async function runBuiltin(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string
   for (let round = 0; round < 50; round++) {
     const log = join(dir, `run${round}.log`);
     const user = [
-      ...(args.path ? [`--file=${args.path}`] : []),
+      ...(args.paths ?? []).map((p) => `--file=${p}`),
       ...(args.name ? [`--test=${args.name}`] : []),
-      ...(skip.length ? [`--skip=${skip.join(",")}`] : []),
+      ...skip.map((id) => `--skip=${id}`),
     ];
     const cli = ["--headless", "--path", ctx.project.root, "--log-file", log, "-s", `res://${BUILTIN_RUNNER}`];
     if (user.length) cli.push("--", ...user);
@@ -383,6 +409,8 @@ export function removeOldRuns(base: string): void {
   }
 }
 
+const inPaths = (args: RunArgs) => (args.paths ? ` in ${args.paths.join(", ")}` : "");
+
 /** Runs the selection once. */
 async function runOnce(ctx: Ctx, framework: Framework, args: RunArgs, timeoutS: number): Promise<Run> {
   const base = join(ctx.project.mcpDir, "test");
@@ -399,9 +427,6 @@ async function runOnce(ctx: Ctx, framework: Framework, args: RunArgs, timeoutS: 
 }
 
 export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): Promise<Record<string, unknown>> {
-  if (args.path) args.path = ctx.project.normalize(args.path);
-  if (args.path && !existsSync(ctx.project.abs(args.path)))
-    fail(`${args.path} does not exist; see godot_test {action: "discover"}.`);
   await ensureImported(ctx);
   const timeoutS = args.timeout ?? 300;
   const repeat = args.repeat ?? 1;
@@ -427,16 +452,19 @@ export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): P
     }
   }
   const last = runs.at(-1)!;
-  if (!runs.some((r) => r.results.length || r.crashed || r.timedOut || r.exitCode)) {
-    const base = {
-      gut: "extend GutTest",
-      gdunit: "extend GdUnitTestSuite",
-      builtin: "follow the built-in runner layout",
-    }[framework];
-    fail(
-      `${framework} ran no tests${args.path ? ` in ${args.path}` : ""}${args.name ? ` named ${args.name}` : ""}; test scripts must ${base} and define test_ functions.`,
-    );
-  }
+  const layout = {
+    gut: "extend GutTest",
+    gdunit: "extend GdUnitTestSuite",
+    builtin: "follow the built-in runner layout",
+  }[framework];
+  const rule = `test scripts must ${layout} and define test_ functions.`;
+  if (!runs.some((r) => r.results.length || r.crashed || r.timedOut || r.exitCode))
+    fail(`${framework} ran no tests${inPaths(args)}${args.name ? ` named ${args.name}` : ""}; ${rule}`);
+  // A run that stopped early has a note or an error that says so.
+  const complete = runs.filter((r) => !r.crashed && !r.timedOut && !r.notes.length);
+  const unrun = (args.paths ?? []).filter((p) => complete.some((r) => !r.results.some((t) => isUnder(p, t.test))));
+  if (unrun.length && args.name) notes.push(`No test named ${args.name} ran in ${unrun.join(", ")}.`);
+  const missed = unrun.length && !args.name ? `No tests ran in ${unrun.join(", ")}; ${rule}` : undefined;
   const results = last.results;
   const count = (s: TestResult["status"]) => results.filter((r) => r.status === s).length;
   const failures = results.filter((r) => r.status === "failed").map(({ status: _s, ms: _m, ...r }) => r);
@@ -450,7 +478,7 @@ export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): P
           .map((r) => ({ test: r.test, ms: r.ms! }))
       : [];
   const { warning: repeated, ...aggregate } = repeat > 1 ? aggregateRuns(runs) : {};
-  const warning = [last.warning, repeated].filter(Boolean).join(" ");
+  const warning = [hiddenErrors(ctx), missed, last.warning, repeated].filter(Boolean).join(" ");
   return {
     framework,
     tests: results.length,
@@ -470,7 +498,7 @@ export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): P
     ...(failures.length ? { failures } : {}),
     ...aggregate,
     ...(slowest.length ? { slowest } : {}),
-    ...(notes.length ? { notes } : {}),
+    ...(notes.length ? { notes: [...new Set(notes)] } : {}),
     ...(args.verbose && results.length ? { results } : {}),
   };
 }

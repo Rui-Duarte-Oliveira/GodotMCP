@@ -1,5 +1,102 @@
 # Changelog
 
+## [3.3.3] - 2026-12-28
+
+- Save your work before you hand the project to an agent, and wait until it finishes before you
+  change the project again. Editing at the same time as an agent is no longer supported. The checks
+  for unsaved work and changed files, the session backups and `godot_session revert` remain as
+  safety nets, but the program does not lock the project. Several agents can still read at the same
+  time, but let only one change the project at a time.
+- Codex and ChatGPT Desktop users can install the server and skill together with
+  `godot-mcp --install-plugin`. Add `--codex` to install through the Codex CLI.
+- Clients that support MCP bundles can install Godot MCP from a single `.mcpb` file.
+  Choose your project folder and ask your agent to install the addon. The smaller
+  downloads for each operating system are still available.
+
+### Changed scripts need an editor restart
+
+- The server no longer reloads a script that the open editor uses. Godot cannot do that safely:
+  values moved to another variable, saves wrote `null` for new exports, and the editor could crash.
+  Save, change all scripts, then run `godot_editor restart` once. MCP also checks loaded scripts
+  it writes under `.gdignore`, where the editor file index misses them.
+- Writing, moving, deleting or reverting such a script refuses while the editor holds unsaved work,
+  and names it. After the change, calls that load or save project files refuse until the restart.
+  `godot_validate`, tests, headless snippets and separate game runs keep working.
+- `godot_game reload` still reloads shaders and resources. When the game uses a changed script, it
+  reloads nothing and asks you to restart the run.
+- `godot_editor script` brings up Godot's question about a script that changed on disk and in its
+  tab, so `godot_editor dialog` can answer it.
+
+### Unsaved work
+
+- `godot_editor stop` and `restart` refuse while a resource has an unsaved change made outside
+  the tools, such as in the Inspector. `force` can still kill an unresponsive editor or one that
+  agreed to quit and then hung without showing a dialog. Unsaved changes are lost in either case.
+- Writing, moving, deleting, replacing or reverting a loaded resource refuses while it has such a
+  change. These calls dropped the change before. `godot_editor state` names it in `unsaved_action`.
+- `godot_3d meshlib` checks for unsaved changes before replacing any mesh in a loaded library.
+- `godot_session revert` refuses a resource that a save wrote together with changes made outside
+  the tools. It removed those changes before. `force: true` discards them.
+- `godot_session revert` without `session` only reverts work of the same connection. A new agent
+  could undo another agent's finished work before. The error names the newest session.
+- `godot_scene save` and `godot_editor save` without `scene` can no longer write another scene
+  because an agent reads one meanwhile. They ask for `scene` when the current scene has no unsaved
+  changes and another one has.
+
+### Tests
+
+- `godot_test run` reports GUT and GdUnit4 test files that do not compile as failures, with the
+  error and its line. GUT runs passed without them before.
+- `godot_test run` warns when the project hides Godot's errors (`run/disable_stderr`), because
+  broken test files can then go unnoticed.
+- `godot_test run` accepts a list of test files and folders in `path` and starts Godot once for all
+  of them. A file that a listed folder also contains runs once.
+- `godot_test discover` returns the number of tests per file in `tests`. Pass `path` or
+  `verbose: true` for the names, which are now in `names`. It always listed every name before.
+- GUT discovery includes files listed in `.gutconfig.json` under `tests`, counting each file once.
+- `godot_script`, the built-in test runner and explicit GUT test paths accept `.GD`. For an
+  explicit uppercase script path that GdUnit4 would skip, the server asks for a lowercase extension.
+- `godot_test run` finds GUT test files with a comma or an equals sign in their path.
+
+### Checks
+
+- Script checks that run at the same time each get their own result. A broken script could be
+  reported as clean before.
+- A script check that loses Godot's language server says so at once and asks to be run again. It
+  failed after ten seconds with an internal error about an unrelated file before.
+- `godot_editor stop` and `restart` refuse while a script check on the same connection uses the
+  editor. `godot_status` lists those checks.
+- Checking many scripts is much faster while the editor is in the background.
+- `godot_validate resources` warns about `null` stored for a typed export and names the file and
+  the property.
+- `godot_validate` names the right file when its path contains spaces, and checks `.GD` scripts.
+
+### UIDs and undo
+
+- `ResourceSaver.save` in a headless `godot_exec` keeps the UIDs of the files that a `.tscn` or
+  `.tres` uses. Godot dropped them without a warning, and `godot_uid check` still answered `ok`.
+  Files saved this way before still load by path. Save them in the editor to get the UIDs back.
+- Such a save now also keeps the file's own UID on Godot 4.4 and 4.5, and for `.res` files on 4.6+.
+- `godot_resource create` without an editor writes the UIDs of the files the resource uses.
+- Redo can no longer bring back part of a batch that failed and was undone.
+
+### Other tools
+
+- `godot_node set`, `reset`, `set_many` and `godot_resource edit` refuse edits to typed `@tool` fields
+  that unexpectedly hold `null` after a reload. Testing a new value on the live object could
+  leave a rejected edit behind for a later scene save.
+- `godot_editor state` returns the number of open scenes as `open_count`. Pass `verbose: true` for
+  the list `open`, which every answer included before.
+- The first edit that opens a scene tab says how to save and close it.
+- `godot_files usages` accepts several `paths`.
+- A batch lists the wrong parameters of all its ops at once, and says to leave out a shared
+  parameter that no op takes, such as `dry_run`.
+- `godot_animation add_library` adds an existing `AnimationLibrary` file to a player.
+- `godot_exec` explains how to run a script from outside the project.
+- Scenes and mesh libraries with upper-case extensions, such as `Main.TSCN`, can be opened and saved.
+- `godot_editor start` works when the server inherited `GODOT_MCP_WORKER`.
+- The install guide explains how to work in several project copies.
+
 ## [3.3.2] - 2026-12-26
 
 - The server checks GitHub for new stable releases and lets you know in Godot and through

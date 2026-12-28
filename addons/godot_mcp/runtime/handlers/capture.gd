@@ -55,11 +55,11 @@ func methods() -> Dictionary:
 ## {path, max?, native?, node?, jpeg?} -> PNG at path (and a JPEG at `jpeg`, the cheaper copy an
 ## agent sees inline); {width, height, source}.
 func screenshot(p: Dictionary) -> Variant:
-	var check := _can_render()
+	var check: Dictionary = _can_render()
 	if not check.is_empty():
 		return check
-	var mode := str(p.get("debug_draw", ""))
-	var renderer := RenderingServer.get_current_rendering_method()
+	var mode: String = str(p.get("debug_draw", ""))
+	var renderer: String = RenderingServer.get_current_rendering_method()
 	if mode == "wireframe" and renderer == "gl_compatibility":
 		return rt.err("The Compatibility renderer draws no wireframe; run with Forward+ or Mobile.")
 	# The others accept this mode but draw the ordinary picture.
@@ -69,7 +69,7 @@ func screenshot(p: Dictionary) -> Variant:
 	if typeof(stage) == TYPE_DICTIONARY and stage.has("_error"):
 		return stage
 	var view: Viewport = stage.get("viewport", rt.get_tree().root)
-	var previous := view.debug_draw
+	var previous: Viewport.DebugDraw = view.debug_draw
 	if not mode.is_empty():
 		if mode == "wireframe":
 			RenderingServer.set_debug_generate_wireframes(true)
@@ -87,21 +87,21 @@ func screenshot(p: Dictionary) -> Variant:
 	if typeof(grabbed) == TYPE_DICTIONARY:
 		return grabbed
 	var shot: Image = grabbed
-	var source := shot.get_size()
+	var source: Vector2i = shot.get_size()
 	var cropped: Variant = _crop(shot, p, stage.has("viewport"))
 	if typeof(cropped) == TYPE_DICTIONARY:
 		return cropped
 	var img: Image = cropped
-	var png_size := img.get_size()
-	var saved := _save_png(img, str(p.path))
+	var png_size: Vector2i = img.get_size()
+	var saved: Dictionary = _save_png(img, str(p.path))
 	if not saved.is_empty():
 		return saved
 	_fit(img, int(p.get("max", 960)))
 	if p.has("jpeg"):
-		var rgb := img.duplicate() as Image
+		var rgb: Image = img.duplicate() as Image
 		rgb.convert(Image.FORMAT_RGB8)
 		rgb.save_jpg(str(p.jpeg), 0.85)
-	var out := {
+	var out: Dictionary = {
 		"width": img.get_width(),
 		"height": img.get_height(),
 		"source": "%dx%d" % [source.x, source.y],
@@ -110,7 +110,7 @@ func screenshot(p: Dictionary) -> Variant:
 		out.png = {"width": png_size.x, "height": png_size.y}
 	if stage.has("camera"):
 		out.camera = stage.camera
-	var real := rt.real_input_note(3.0)
+	var real: String = rt.real_input_note(3.0)
 	if not real.is_empty():
 		out.real_input = real
 	return out
@@ -119,36 +119,36 @@ func screenshot(p: Dictionary) -> Variant:
 ## {prefix, tile?, max?} -> native-resolution tiles <prefix>_r<row>c<col>.png plus
 ## <prefix>_overview.png.
 func tiles(p: Dictionary) -> Variant:
-	var check := _can_render()
+	var check: Dictionary = _can_render()
 	if not check.is_empty():
 		return check
 	var grabbed: Variant = await _grab(true)
 	if typeof(grabbed) == TYPE_DICTIONARY:
 		return grabbed
 	var img: Image = grabbed
-	var prefix := str(p.prefix)
-	var tile := clampi(int(p.get("tile", 1280)), 64, 8192)
-	var w := img.get_width()
-	var h := img.get_height()
-	var cols := ceili(float(w) / tile)
-	var rows := ceili(float(h) / tile)
-	var tw := ceili(float(w) / cols)
-	var th := ceili(float(h) / rows)
+	var prefix: String = str(p.prefix)
+	var tile: int = clampi(int(p.get("tile", 1280)), 64, 8192)
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var cols: int = ceili(float(w) / tile)
+	var rows: int = ceili(float(h) / tile)
+	var tw: int = ceili(float(w) / cols)
+	var th: int = ceili(float(h) / rows)
 	var out: Array = []
-	for r in rows:
-		for c in cols:
-			var rect := Rect2i(c * tw, r * th, mini(tw, w - c * tw), mini(th, h - r * th))
-			var path := "%s_r%dc%d.png" % [prefix, r, c]
-			var saved := _save_png(img.get_region(rect), path)
+	for r: int in rows:
+		for c: int in cols:
+			var rect: Rect2i = Rect2i(c * tw, r * th, mini(tw, w - c * tw), mini(th, h - r * th))
+			var path: String = "%s_r%dc%d.png" % [prefix, r, c]
+			var saved: Dictionary = _save_png(img.get_region(rect), path)
 			if not saved.is_empty():
 				return saved
 			out.append(
 				{"path": path, "rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y]}
 			)
-	var overview := img.duplicate() as Image
+	var overview: Image = img.duplicate() as Image
 	_fit(overview, int(p.get("max", 1280)))
-	var overview_path := prefix + "_overview.png"
-	var saved_overview := _save_png(overview, overview_path)
+	var overview_path: String = prefix + "_overview.png"
+	var saved_overview: Dictionary = _save_png(overview, overview_path)
 	if not saved_overview.is_empty():
 		return saved_overview
 	return {
@@ -163,12 +163,12 @@ func tiles(p: Dictionary) -> Variant:
 ## {prefix, count, interval?, max?} -> <prefix>_<i>.png every `interval` seconds plus a contact
 ## sheet <prefix>_sheet.png with all frames in a grid (at most 1280 px wide).
 func frames(p: Dictionary) -> Variant:
-	var check := _can_render()
+	var check: Dictionary = _can_render()
 	if not check.is_empty():
 		return check
-	var count := clampi(int(p.get("count", 4)), 1, 200)
-	var interval := maxf(float(p.get("interval", 0.5)), 0.0)
-	var prefix := str(p.prefix)
+	var count: int = clampi(int(p.get("count", 4)), 1, 200)
+	var interval: float = maxf(float(p.get("interval", 0.5)), 0.0)
+	var prefix: String = str(p.prefix)
 	var images: Array[Image] = []
 	var files: Array = []
 	var times: Array = []
@@ -178,33 +178,33 @@ func frames(p: Dictionary) -> Variant:
 	var source: Viewport = stage.get("viewport", rt.get_tree().root)
 	if stage.has("viewport"):
 		await rt.drawn_frame()
-	var start := Time.get_ticks_msec()
-	for i in count:
+	var start: int = Time.get_ticks_msec()
+	for i: int in count:
 		while Time.get_ticks_msec() < start + int(i * interval * 1000.0):
 			await rt.get_tree().process_frame
 		await rt.drawn_frame()
-		var img := source.get_texture().get_image()
+		var img: Image = source.get_texture().get_image()
 		img.convert(Image.FORMAT_RGBA8)
 		_fit(img, int(p.get("max", 640)))
-		var path := "%s_%03d.png" % [prefix, i]
-		var saved := _save_png(img, path)
+		var path: String = "%s_%03d.png" % [prefix, i]
+		var saved: Dictionary = _save_png(img, path)
 		if not saved.is_empty():
 			_unstage(stage)
 			return saved
 		images.append(img)
 		files.append(path.get_file())
 		times.append(snappedf((Time.get_ticks_msec() - start) / 1000.0, 0.01))
-	var cols := ceili(sqrt(count))
-	var rows := ceili(float(count) / cols)
-	var gap := 4
-	var tw := mini(images[0].get_width(), (1280 - gap * (cols + 1)) / cols)
-	var th := maxi(1, roundi(images[0].get_height() * float(tw) / images[0].get_width()))
-	var sheet := Image.create(
+	var cols: int = ceili(sqrt(count))
+	var rows: int = ceili(float(count) / cols)
+	var gap: int = 4
+	var tw: int = mini(images[0].get_width(), (1280 - gap * (cols + 1)) / cols)
+	var th: int = maxi(1, roundi(images[0].get_height() * float(tw) / images[0].get_width()))
+	var sheet: Image = Image.create(
 		cols * tw + gap * (cols + 1), rows * th + gap * (rows + 1), false, Image.FORMAT_RGBA8
 	)
 	sheet.fill(Color(0.1, 0.1, 0.1))
-	for i in images.size():
-		var thumb := images[i].duplicate() as Image
+	for i: int in images.size():
+		var thumb: Image = images[i].duplicate() as Image
 		thumb.resize(tw, th, Image.INTERPOLATE_BILINEAR)
 		sheet.blit_rect(
 			thumb,
@@ -212,18 +212,18 @@ func frames(p: Dictionary) -> Variant:
 			Vector2i(gap + (i % cols) * (tw + gap), gap + (i / cols) * (th + gap))
 		)
 	_unstage(stage)
-	var sheet_path := prefix + "_sheet.png"
-	var saved_sheet := _save_png(sheet, sheet_path)
+	var sheet_path: String = prefix + "_sheet.png"
+	var saved_sheet: Dictionary = _save_png(sheet, sheet_path)
 	if not saved_sheet.is_empty():
 		return saved_sheet
-	var out := {
+	var out: Dictionary = {
 		"files": files,
 		"times": times,
 		"size": [images[0].get_width(), images[0].get_height()],
 		"sheet": sheet_path,
 		"grid": [cols, rows],
 	}
-	var real := rt.real_input_note(count * interval + 2.0)
+	var real: String = rt.real_input_note(count * interval + 2.0)
 	if not real.is_empty():
 		out.real_input = real
 	return out
@@ -231,21 +231,21 @@ func frames(p: Dictionary) -> Variant:
 
 ## {path, seconds, fps?, max?} -> Motion-JPEG AVI of the rendered frames, sampled at wall-clock fps.
 func record(p: Dictionary) -> Variant:
-	var check := _can_render()
+	var check: Dictionary = _can_render()
 	if not check.is_empty():
 		return check
-	var fps := clampi(int(p.get("fps", 10)), 1, 60)
-	var count := clampi(roundi(float(p.get("seconds", 3.0)) * fps), 1, MAX_RECORD_FRAMES)
-	var max_edge := int(p.get("max", 640))
+	var fps: int = clampi(int(p.get("fps", 10)), 1, 60)
+	var count: int = clampi(roundi(float(p.get("seconds", 3.0)) * fps), 1, MAX_RECORD_FRAMES)
+	var max_edge: int = int(p.get("max", 640))
 	var jpegs: Array[PackedByteArray] = []
-	var size := Vector2i.ZERO
-	var start := Time.get_ticks_usec()
-	var interval := 1000000 / fps
-	for i in count:
+	var size: Vector2i = Vector2i.ZERO
+	var start: int = Time.get_ticks_usec()
+	var interval: int = 1000000 / fps
+	for i: int in count:
 		while Time.get_ticks_usec() < start + i * interval:
 			await rt.get_tree().process_frame
 		await rt.drawn_frame()
-		var img := rt.get_tree().root.get_texture().get_image()
+		var img: Image = rt.get_tree().root.get_texture().get_image()
 		if size == Vector2i.ZERO:
 			_fit(img, max_edge)
 			# MJPEG decoders expect even dimensions.
@@ -253,11 +253,11 @@ func record(p: Dictionary) -> Variant:
 		img.resize(size.x, size.y, Image.INTERPOLATE_BILINEAR)
 		img.convert(Image.FORMAT_RGB8)
 		jpegs.append(img.save_jpg_to_buffer(0.75))
-	var seconds := (Time.get_ticks_usec() - start) / 1000000.0
-	var avi := Avi.encode(jpegs, fps, size)
-	var path := str(p.path)
+	var seconds: float = (Time.get_ticks_usec() - start) / 1000000.0
+	var avi: PackedByteArray = Avi.encode(jpegs, fps, size)
+	var path: String = str(p.path)
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var file := FileAccess.open(path, FileAccess.WRITE)
+	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		return rt.err("Cannot write %s (%s)." % [path, error_string(FileAccess.get_open_error())])
 	file.store_buffer(avi)
@@ -288,31 +288,31 @@ func _crop(img: Image, p: Dictionary, staged: bool) -> Variant:
 ## that shares the game's world, so the game's own camera and HUD are untouched. Returns the stage
 ## (see _unstage).
 func _stage(p: Dictionary) -> Variant:
-	var stage := {"hidden": []}
-	var hidden := _hide(p, stage)
+	var stage: Dictionary = {"hidden": []}
+	var hidden: Dictionary = _hide(p, stage)
 	if not hidden.is_empty():
 		_unstage(stage)
 		return hidden
 	if not p.has("from") and not p.has("position") and not p.has("frame"):
 		return stage
-	var aim := McpFrame.aim(rt, p) if p.has("frame") else _aim(p)
+	var aim: Dictionary = McpFrame.aim(rt, p) if p.has("frame") else _aim(p)
 	if aim.has("_error"):
 		_unstage(stage)
 		return aim
 	var place: Variant = aim.place
 	var model: Node = aim.model
-	var root := rt.get_tree().root
-	var vp := SubViewport.new()
+	var root: Window = rt.get_tree().root
+	var vp: SubViewport = SubViewport.new()
 	vp.name = "McpShot"
 	for prop: String in VIEWPORT_SETTINGS:
 		if prop in root and prop in vp:
 			vp.set(prop, root.get(prop))
 	vp.size = Vector2i(root.get_visible_rect().size)
 	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	var described := {}
+	var described: Dictionary = {}
 	if typeof(place) == TYPE_TRANSFORM3D:
 		vp.world_3d = root.find_world_3d()
-		var cam := Camera3D.new()
+		var cam: Camera3D = Camera3D.new()
 		if model is Camera3D:
 			for prop: String in [
 				"fov",
@@ -341,7 +341,7 @@ func _stage(p: Dictionary) -> Variant:
 		}
 	else:
 		vp.world_2d = root.world_2d
-		var cam2 := Camera2D.new()
+		var cam2: Camera2D = Camera2D.new()
 		if model is Camera2D:
 			cam2.zoom = (model as Camera2D).zoom
 		cam2.zoom = aim.get("zoom", cam2.zoom)
@@ -387,14 +387,14 @@ func _aim(p: Dictionary) -> Dictionary:
 		model = n
 		place = (n as Node3D).global_transform if n is Node3D else (n as Node2D).global_position
 	else:
-		var parsed := Value.from_json(p.position)
+		var parsed: Dictionary = Value.from_json(p.position)
 		if parsed.has("_error") or not typeof(parsed.value) in [TYPE_VECTOR3, TYPE_VECTOR2]:
 			return rt.err("position must be a Vector3 (3D) or Vector2 (2D) literal.")
 		place = parsed.value
 		if typeof(place) == TYPE_VECTOR3:
 			place = Transform3D(Basis(), place)
 			if p.has("look_at"):
-				var target := Value.from_json(p.look_at)
+				var target: Dictionary = Value.from_json(p.look_at)
 				if target.has("_error") or typeof(target.value) != TYPE_VECTOR3:
 					return rt.err("look_at must be a Vector3 literal.")
 				if (target.value as Vector3).is_equal_approx(place.origin):
@@ -420,7 +420,7 @@ func _unstage(stage: Dictionary) -> void:
 func _grab_staged(stage: Dictionary) -> Variant:
 	var vp: SubViewport = stage.viewport
 	var img: Image = null
-	for attempt in 4:
+	for attempt: int in 4:
 		await rt.drawn_frame()
 		img = vp.get_texture().get_image()
 		if attempt > 0 and img != null and not img.is_empty() and not _is_black(img):
@@ -450,8 +450,8 @@ func _can_render() -> Dictionary:
 ## project's design resolution (content_scale_size) even when the window is smaller, by switching
 ## canvas_items stretch to viewport stretch for one frame.
 func _grab(native: bool) -> Variant:
-	var win := rt.get_tree().root
-	var switched := false
+	var win: Window = rt.get_tree().root
+	var switched: bool = false
 	if (
 		native
 		and win.content_scale_mode == Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
@@ -460,7 +460,7 @@ func _grab(native: bool) -> Variant:
 		win.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
 		switched = true
 	var img: Image = null
-	for attempt in 3:
+	for attempt: int in 3:
 		await rt.drawn_frame()
 		if switched and attempt == 0:
 			await rt.drawn_frame()
@@ -481,7 +481,7 @@ func _node_rect(path: String, image_size: Vector2i) -> Variant:
 	var n: Variant = rt.find_node(path)
 	if typeof(n) == TYPE_DICTIONARY:
 		return n
-	var rect := Rect2()
+	var rect: Rect2 = Rect2()
 	if n is Control:
 		var c: Control = n
 		rect = c.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, c.size)
@@ -490,9 +490,9 @@ func _node_rect(path: String, image_size: Vector2i) -> Variant:
 		rect = item.get_global_transform_with_canvas() * (n.call("get_rect") as Rect2)
 	else:
 		return rt.err("%s has no screen rectangle; pass a Control or a Sprite2D-like node." % path)
-	var visible := rt.get_tree().root.get_visible_rect()
-	var scale := Vector2(image_size) / visible.size
-	var px := Rect2i(Rect2((rect.position - visible.position) * scale, rect.size * scale).abs())
+	var visible: Rect2 = rt.get_tree().root.get_visible_rect()
+	var scale: Vector2 = Vector2(image_size) / visible.size
+	var px: Rect2i = Rect2i(Rect2((rect.position - visible.position) * scale, rect.size * scale).abs())
 	px = px.intersection(Rect2i(Vector2i.ZERO, image_size))
 	if px.size.x < 1 or px.size.y < 1:
 		return rt.err("%s is outside the visible screen." % path)
@@ -500,10 +500,10 @@ func _node_rect(path: String, image_size: Vector2i) -> Variant:
 
 
 func _fit(img: Image, max_edge: int) -> void:
-	var longest := maxi(img.get_width(), img.get_height())
+	var longest: int = maxi(img.get_width(), img.get_height())
 	if max_edge <= 0 or longest <= max_edge:
 		return
-	var s := float(max_edge) / longest
+	var s: float = float(max_edge) / longest
 	img.resize(
 		maxi(1, roundi(img.get_width() * s)),
 		maxi(1, roundi(img.get_height() * s)),
@@ -513,18 +513,18 @@ func _fit(img: Image, max_edge: int) -> void:
 
 func _save_png(img: Image, path: String) -> Dictionary:
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var e := img.save_png(path)
+	var e: Error = img.save_png(path)
 	if e != OK:
 		return rt.err("Cannot write %s (%s)." % [path, error_string(e)])
 	return {}
 
 
 func _is_black(img: Image) -> bool:
-	var sx := maxi(1, img.get_width() / 16)
-	var sy := maxi(1, img.get_height() / 16)
-	for y in range(0, img.get_height(), sy):
-		for x in range(0, img.get_width(), sx):
-			var c := img.get_pixel(x, y)
+	var sx: int = maxi(1, img.get_width() / 16)
+	var sy: int = maxi(1, img.get_height() / 16)
+	for y: int in range(0, img.get_height(), sy):
+		for x: int in range(0, img.get_width(), sx):
+			var c: Color = img.get_pixel(x, y)
 			if c.a > 0.01 and maxf(c.r, maxf(c.g, c.b)) > 0.01:
 				return false
 	return true

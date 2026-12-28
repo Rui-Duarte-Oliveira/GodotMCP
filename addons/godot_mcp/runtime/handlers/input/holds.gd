@@ -22,8 +22,8 @@ func send(event: InputEvent, id: String) -> void:
 
 
 func release_all() -> Array[String]:
-	var released := _held.keys()
-	for id in released:
+	var released: Array = _held.keys()
+	for id: String in released:
 		var event: InputEvent = _held[id].duplicate()
 		event.set("pressed", false)
 		send(event, id)
@@ -32,17 +32,17 @@ func release_all() -> Array[String]:
 
 ## Uses real time even when the game is paused or slowed.
 func schedule(releases: Dictionary[String, InputEvent], seconds: float, token: String) -> void:
-	var hold := TimedHold.new()
+	var hold: TimedHold = TimedHold.new()
 	hold.releases = releases
 	hold.token = token
-	for id in releases:
+	for id: String in releases:
 		_timed[id] = hold
 	# A SceneTreeTimer can count time from the frame before the hold began.
-	var deadline := Time.get_ticks_usec() + ceili(seconds * 1_000_000.0)
+	var deadline: int = Time.get_ticks_usec() + ceili(seconds * 1_000_000.0)
 	await rt.get_tree().create_timer(seconds, true, false, true).timeout
 	while Time.get_ticks_usec() < deadline:
 		await rt.get_tree().process_frame
-	var completed := hold.token
+	var completed: String = hold.token
 	hold.token = ""
 	_release(hold)
 	if not completed.is_empty():
@@ -67,12 +67,12 @@ func _interrupt(hold: TimedHold) -> void:
 
 
 func _release(hold: TimedHold) -> void:
-	for id in hold.releases:
+	for id: String in hold.releases:
 		# A newer press may own one key of an older chord while the rest are still held.
 		if _timed.get(id) != hold:
 			continue
 		_timed.erase(id)
-		var event := hold.releases[id]
+		var event: InputEvent = hold.releases[id]
 		if event is InputEventKey:
 			_update_modifiers(event)
 		send(event, id)

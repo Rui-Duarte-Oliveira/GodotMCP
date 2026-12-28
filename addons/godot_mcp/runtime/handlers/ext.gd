@@ -19,7 +19,7 @@ func methods() -> Dictionary:
 
 ## Loads the script fresh (so edits apply without restarting the game) and calls `name`.
 func call_command(p: Dictionary) -> Variant:
-	var name := str(p.get("name", ""))
+	var name: String = str(p.get("name", ""))
 	var raw_args: Variant = p.get("args", [])
 	if not ResourceLoader.exists(COMMANDS):
 		return {"_error": "%s does not exist; create it with functions to call." % COMMANDS}
@@ -29,8 +29,8 @@ func call_command(p: Dictionary) -> Variant:
 	var args: Array = []
 	if typeof(raw_args) != TYPE_ARRAY:
 		return {"_error": "args must be an array of values."}
-	for item in raw_args:
-		var parsed := Value.from_json(item)
+	for item: Variant in raw_args:
+		var parsed: Dictionary = Value.from_json(item)
 		if parsed.has("_error"):
 			return parsed
 		args.append(parsed.value)
@@ -43,7 +43,7 @@ func call_command(p: Dictionary) -> Variant:
 		}
 	if instance is Node:
 		rt.add_child(instance)
-	var result := await invoke(instance, name, args)
+	var result: Dictionary = await invoke(instance, name, args)
 	_free(instance)
 	return result
 
@@ -51,21 +51,21 @@ func call_command(p: Dictionary) -> Variant:
 ## Calls a command and says when it failed. Godot only logs wrong arguments and script errors, and
 ## returns null for both, like a command that returns nothing.
 static func invoke(instance: Object, name: String, args: Array) -> Dictionary:
-	var log := Snippet.logger()
+	var log: Object = Snippet.logger()
 	var start: int = log.call("cursor") if log != null else 0
 	var value: Variant = await instance.callv(name, args)
-	var out := {"result": Value.to_data(value)}
+	var out: Dictionary = {"result": Value.to_data(value)}
 	if log == null:
 		out.note = "A null result can also be an error in the command; telling them apart needs Godot 4.5+."
 		return out
 	var entries: Array = log.call("since", start)
 	for entry: Dictionary in entries:
-		var text := str(entry.text)
+		var text: String = str(entry.text)
 		if text.begins_with(CALLV_ERROR + "'") and text.contains("::%s'" % name):
 			return {"_error": "%s was not called: %s" % [name, text.trim_prefix(CALLV_ERROR)]}
 		if entry.kind == "script" and str(entry.file) == COMMANDS:
 			return {"_error": "%s failed at %s:%d: %s" % [name, COMMANDS, int(entry.line), text]}
-	var errors := Snippet._errors(entries, {"path": COMMANDS, "file": COMMANDS})
+	var errors: Array = Snippet._errors(entries, {"path": COMMANDS, "file": COMMANDS})
 	if not errors.is_empty():
 		out.errors = errors.slice(0, 10)
 		if errors.size() > 10:

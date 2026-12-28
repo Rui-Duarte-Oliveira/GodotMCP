@@ -31,7 +31,7 @@ func get_props(p: Dictionary) -> Variant:
 	var t: Variant = _particles(p)
 	if ctx.is_err(t):
 		return t
-	var out := {"class": t[1].get_class(), "emitting": t[1].emitting}
+	var out: Dictionary = {"class": t[1].get_class(), "emitting": t[1].emitting}
 	out.merge(Props.compact(t[1], 2))
 	return out
 
@@ -42,15 +42,15 @@ func set_props(p: Dictionary) -> Variant:
 	if ctx.is_err(t):
 		return t
 	var n: Node = t[1]
-	var values := _route(n, p.get("values", {}))
+	var values: Dictionary = _route(n, p.get("values", {}))
 	if (
 		"process_material" in n
 		and n.get("process_material") == null
 		and not values.has("process_material")
 	):
-		for key in values:
+		for key: String in values:
 			if str(key).begins_with("process_material:"):
-				var message := (
+				var message: String = (
 					'%s has no process material; pass {"process_material": "ParticleProcessMaterial"} too.'
 					% p.get("node", "")
 				)
@@ -60,11 +60,11 @@ func set_props(p: Dictionary) -> Variant:
 
 ## Adds particles ready to emit: GPU gets a ParticleProcessMaterial, 3D gets a quad mesh.
 func add(p: Dictionary) -> Variant:
-	var cls := str(p.get("type", "GPUParticles2D"))
+	var cls: String = str(p.get("type", "GPUParticles2D"))
 	if not TYPES.has(cls):
 		return ctx.err("type must be one of %s." % ", ".join(TYPES))
 	var values: Dictionary = p.get("values", {})
-	var setup := func(n: Node) -> Variant:
+	var setup: Callable = func(n: Node) -> Variant:
 		if cls.begins_with("GPU"):
 			n.set("process_material", ParticleProcessMaterial.new())
 		if cls == "GPUParticles3D":
@@ -104,9 +104,9 @@ func convert(p: Dictionary) -> Variant:
 	made.set("visible", old.get("visible"))
 	if cls.begins_with("GPU") and made.get("process_material") == null:
 		made.set("process_material", ParticleProcessMaterial.new())
-	var parent := old.get_parent()
-	var index := old.get_index()
-	var ur := Props.begin(ctx, "convert %s to %s" % [ctx.rel(root, old), cls], root)
+	var parent: Node = old.get_parent()
+	var index: int = old.get_index()
+	var ur: EditorUndoRedoManager = Props.begin(ctx, "convert %s to %s" % [ctx.rel(root, old), cls], root)
 	ur.add_do_method(Props.runner(), "run", _swap(parent, old, made, index, root))
 	ur.add_undo_method(Props.runner(), "run", _swap(parent, made, old, index, root))
 	ur.add_do_reference(made)
@@ -129,7 +129,7 @@ func preview(p: Dictionary) -> Variant:
 	var t: Variant = _particles(p)
 	if ctx.is_err(t):
 		return t
-	var on := bool(p.get("value", true))
+	var on: bool = bool(p.get("value", true))
 	var result: Variant = Props.apply(
 		ctx, t[1], {"emitting": on}, ctx.rel(t[0], t[1]), t[0], t[0].scene_file_path
 	)
@@ -139,7 +139,7 @@ func preview(p: Dictionary) -> Variant:
 
 
 func _particles(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	if not TYPES.has(t[1].get_class()):
@@ -148,9 +148,9 @@ func _particles(p: Dictionary) -> Variant:
 
 
 func _route(n: Node, given: Dictionary) -> Dictionary:
-	var values := {}
-	for key in given:
-		var head := str(key).split(":")[0]
+	var values: Dictionary = {}
+	for key: String in given:
+		var head: String = str(key).split(":")[0]
 		var routed: Variant = (
 			("process_material:" + str(key)) if not head in n and "process_material" in n else key
 		)

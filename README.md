@@ -9,9 +9,12 @@ Godot MCP connects Claude Code, Codex, Cursor and other MCP clients to the Godot
 and your running game. You can ask your agent to edit a scene you have open, set a breakpoint
 in GDScript or run the game and check what happens when you click a button.
 
-Scene edits appear in the editor as you work. You can undo them with Ctrl+Z or stop the
-agent from the toolbar. Script and file writes go straight to disk, with
-[session backups](#working-alongside-the-editor).
+You can watch scene edits appear in the editor, stop the agent from the toolbar and undo
+its scene edits with Ctrl+Z when it finishes. Script and file writes go straight to disk, with
+[session backups](#backups-and-revert).
+
+**Take turns with the agent.** Save your work before you hand over, and wait until the agent
+finishes before you change the project again. See [Editing with an agent](#editing-with-an-agent).
 
 **Free for individuals, non-profits and schools**, including solo developers selling their
 own games. Companies and anyone working for a company or paying client need a
@@ -27,16 +30,34 @@ need Node.js.
 Use the standard (non-.NET) Godot build with a GDScript project. Godot 4.6 through 4.8
 are fully supported. [Godot 4.4 and 4.5](#compatibility) cover the core workflows.
 
-Unpack the archive and add its folder to your `PATH`. For Claude Code, run these commands
-in the folder containing `project.godot`.
+**[Codex and ChatGPT Desktop](docs/install.md#codex-and-chatgpt-desktop)** — unpack the
+archive for your system and run one command from that folder. The plugin includes the server
+and agent skill.
+
+| Client | Windows (PowerShell) | Linux or macOS |
+| --- | --- | --- |
+| Codex CLI | `.\godot-mcp.exe --install-plugin --codex` | `./godot-mcp --install-plugin --codex` |
+| ChatGPT Desktop | `.\godot-mcp.exe --install-plugin` | `./godot-mcp --install-plugin` |
+
+For Desktop, restart the app and install **Godot MCP** under **Plugins**. Start a new local
+chat in your project and ask the agent to install the Godot MCP addon.
+
+**Claude Desktop** and other clients that support [MCP bundles](docs/install.md#mcp-bundle)
+can install the `.mcpb` file directly. Select your project folder and ask the agent to
+install the addon.
+
+**Manual setup** — unpack the archive, add its folder to your `PATH` and run this in the
+folder containing `project.godot`.
 
 ```bash
 godot-mcp install .
-claude mcp add godot -- godot-mcp
 ```
 
-Restart Godot if the project was already open. For **Codex** or **Cursor**, run the first
-command and follow the [client setup instructions](docs/install.md#3-your-agent).
+Restart Godot if the project was already open. Register the server with your client.
+
+- **Claude Code** — `claude mcp add godot -- godot-mcp`
+- **Cursor, VS Code and other clients** — follow the [client setup instructions](docs/install.md#3-your-agent).
+
 The [installation guide](docs/install.md) also covers Windows paths, the bundled
 [agent skill](docs/agent-skill/) and troubleshooting. You can also [build from source](#build-from-source).
 
@@ -85,7 +106,7 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 | `godot_code` | symbols, hover, definition, references, rename, completion, workspace |
 | `godot_validate` | scripts, shaders, resources, project, changes |
 | `godot_resource` | read, create, edit, save, duplicate, scaffold, diff, preview |
-| `godot_animation` | list, read, create, remove, set, add_track, remove_track, set_track, insert_key, remove_key, set_key, shift, scale, copy, seek |
+| `godot_animation` | list, read, create, add_library, remove, set, add_track, remove_track, set_track, insert_key, remove_key, set_key, shift, scale, copy, seek |
 | `godot_animtree` | read, root, add, remove, connect, disconnect, params, set_param |
 | `godot_sprites` | read, frames, atlas, unused |
 | `godot_theme` | read, create, set, edit, apply, overrides |
@@ -125,16 +146,14 @@ callable through `godot_ext`, for example cheats, test setups or debug shortcuts
 <details>
 <summary>Differences on Godot 4.4 and 4.5</summary>
 
-On both versions, `godot_game reload` and file-based `godot_exec` fail on scripts with
-`class_name`. Relative preloads work. Resources created headlessly get a UID
-on the next editor save. Open the editor to replace a resource that already has a UID.
+On both versions, file-based `godot_exec` fails on scripts with `class_name`. Relative preloads work. A `.res` file created headlessly gets a UID
+on the next editor save. Open the editor to replace a `.res` file that already has a UID.
 
 **Godot 4.4 only**
 
 - Open binary scenes (`.scn`) with a UID in the editor before using `godot_node set_many`.
 - Closing scene tabs and capturing Output panel or editor-run output require 4.5+.
-  Export plugin output is unavailable. Snippet errors, failed waits and hot-reload parse
-  errors lack the error text or line number. For an editor you started yourself, and games
+  Export plugin output is unavailable. Snippet errors and failed waits lack the error text or line number. For an editor you started yourself, and games
   started in the editor, the addon detects a crash but cannot report the signal.
 - Save All and Play check every tab because Godot can rewrite all open scenes.
   On Windows, saving a clean read-only scene can leave a `.tmp` copy beside the unchanged original.
@@ -143,16 +162,52 @@ on the next editor save. Open the editor to replace a resource that already has 
 
 </details>
 
-## Working alongside the editor
+## Editing with an agent
 
-The agent edits open scenes in Godot, including scenes with unsaved changes. Its file tools
-stay inside the project and `user://` (exports go to `build/` unless you pick another folder).
-A write fails if the file changed since the agent read it.
+Godot MCP expects to be the only one changing the project while an agent works.
+
+1. Save your scenes, scripts and resources before you hand over.
+2. Wait for the agent's final answer before you change the project again, in Godot or any other
+   program. You can keep the editor open and watch. To interrupt the agent, press **Stop** in the
+   toolbar. Work that already started may still finish.
+3. Review the result, then continue or hand over again.
+
+Several agents can read at the same time. Let only one change the project at a time, also with
+tools other than Godot MCP. One writer per file is not enough, because saving a scene can also
+write resources and scripts that another agent is editing. To write in parallel, give each agent
+its own [copy of the project](docs/install.md#working-in-project-copies).
+
+**The program does not enforce this.** It does not lock the project or notice that you are
+editing at the same time. These checks are safety nets against accidents:
+
+- Writing or deleting a file with the file and script tools fails if it changed since the agent
+  read it. If the agent never read the file, only the backup protects it. Agents that share one
+  connection get no warning about each other's changes.
+- Those tools also refuse scenes, GDScript files and `.tres` or `.res` resources with unsaved changes
+  in an editor that runs the addon. Text in the shader editor is not checked.
+- Saving a scene in the editor fails if its file changed on disk since the editor loaded it,
+  unless the agent passes `overwrite: true`.
+- `godot_editor stop` and `restart` refuse while the editor reports unsaved work, unless the agent
+  chooses to save or discard it. Unsaved scripts cannot be discarded this way, and you must save
+  or undo your own resource changes yourself. `force: true` can still end an editor that no
+  longer answers, and its unsaved work is lost.
+- They also refuse, before saving anything, while a script check of the same connection uses the
+  editor. Agents with their own connections must agree on a stop or restart: a check that it
+  interrupts fails and asks to be run again.
+
+Live edits to an open scene apply on top of any unsaved changes in it, and saving writes both.
+GDScript snippets and edits made outside the tools skip the write checks and backups.
+
+The file tools stay inside the project and `user://` (exports go to `build/` unless you pick
+another folder).
+
+### Backups and revert
 
 Before a session first changes or deletes a file, the server backs it up.
 `godot_session revert` restores those backups. If you edited one of the files after the agent
-wrote it, the revert stops before restoring anything. Using `force: true` discards your later
-edits too. Save or undo unsaved scene and script edits first, even with `force`.
+wrote it, or it was saved together with your unsaved edits, the revert stops before restoring
+anything. Using `force: true` discards your edits too. An agent that connects later must name the
+session to revert. Save or undo unsaved scene and script edits first, even with `force`.
 
 ### Session history and disk usage
 
@@ -180,6 +235,7 @@ captures in that call. `excess_bytes` shows how far all of `out/` still exceeds 
 
 ### Saving and resolving conflicts
 
+If something else changed the project while the agent worked, settle it before more edits.
 Check `godot_editor state` for `unsaved_resources`, `unsaved_scripts` and `changed_on_disk`.
 Saving a scene or pressing Play can also write other script tabs and edited resources.
 Godot may reorder keys or sub-resources, change IDs and omit default values. Extra files
@@ -189,9 +245,16 @@ appear in `also_saved` and have backups for `godot_session revert`.
 | --- | --- |
 | A scene changed on disk | Use `godot_editor open` with `reload: true` to load the file. Add `discard: true` to discard unsaved edits. Use `godot_editor save` with `overwrite: true` to keep the editor copy. |
 | A stale resource warning | Compare copies with `godot_resource diff`, including scripts and nested resources. Use `godot_resource read` with `reload: true, discard: true` to load the file or `godot_resource save` with `overwrite: true` to keep the editor copy. |
-| A property changed in a script on disk | Edits to a resource or to a property the script declares check the script and its bases. Save pending script edits or fix compilation errors before retrying. Reads and engine properties such as `position` still work. Check `godot_editor rescan` for `failed_scripts`. |
+| A property’s script fails to compile | Fix the script or its base before editing the property. Check `godot_editor rescan` for `failed_scripts`. |
+| A loaded script changed | Reloading it can mix up values or crash Godot. Once MCP detects the change, calls that load or save scenes and resources are refused until `godot_editor restart`. File writes, validation, tests and separate game runs keep working. Save first, change all the scripts, restart once, then continue. |
+| A typed property unexpectedly holds `null` | Avoid saving the affected files. Check for unsaved work before restarting the editor, then retry the edit. |
+| A MeshLibrary has unsaved changes | Save or undo those changes before rebuilding with `godot_3d meshlib`. Ask the developer before discarding their edits. |
 | A script edited both in a tab and on disk | Resolve the conflict in the editor first. `godot_editor stop` with `save: true` saves pending project scripts even when all scenes are clean. |
 | An editor prompt | Check `editor.dialogs` in `godot_status`. Use `godot_editor dialog` with a listed button ID and the exact title if needed. Handle file pickers, settings and unrecognized prompts manually. |
+
+MCP checks scripts it writes even inside folders marked with `.gdignore`. Godot leaves those
+folders out of its index, so changes made by other tools there can escape detection. Stop the
+editor before changing those files outside MCP.
 
 On 4.6+ with autosave enabled, Play reloads a clean active scene changed on disk. If the
 global undo history changed since the last scene save, Play asks you to resolve the
@@ -210,18 +273,24 @@ conflict first because saving a resource can rewrite the scene.
   Check `failed` even after a partially successful import.
 - An import, copy, bake or editor start that takes over 45 seconds answers `running` and goes on.
   Call `godot_editor wait` for its result. Other edits wait up to 45 seconds for their turn.
-- Headless `godot_exec` bypasses the edit queue. Avoid writing files someone else is editing.
-  Direct GDScript writes bypass MCP change checks. Editor and headless snippets report files
-  that changed during execution under `changed`, including outside edits.
+- Headless `godot_exec` bypasses the edit queue. Don't let it write while anything else
+  changes the project. Direct GDScript writes bypass MCP change checks. Editor and headless
+  snippets report files that changed during execution under `changed`, including outside edits.
 - Game snippets and commands run in order per game. Cancel a headless call in the client to
   stop its process. Already running editor or game code may continue after cancellation.
 - Without an editor, each `godot_resource create` call starts a fresh Godot process.
-  On 4.6+ new resources get a UID immediately.
+  New resources get a UID immediately, `.res` files only on 4.6+.
 
 ### Running and debugging
 
 - `godot_run start` reports `ready` when the runtime helper connects. Check `startup_errors`
   and `first_error` for startup failures and `godot_logs` for subsequent errors.
+- `godot_test run` accepts a list of scripts and folders in `path` and starts Godot once for all of
+  them. `godot_test discover` lists files with their number of tests. Use `path` or `verbose` for names.
+- GUT discovery combines the folders in `dirs` and files in `tests` from `.gutconfig.json`.
+  An explicit `path` overrides that selection. GUT folder scans match the configured suffix
+  exactly. Pass an uppercase `.GD` file directly or configure the matching suffix. The built-in
+  runner accepts either case. GdUnit4 needs lowercase extensions.
 - Each `godot_test` run has a temporary report directory and separate user data where supported.
   Project files remain shared. With `repeat`, check `passed_per_run` and `failed_runs_detail`.
 
@@ -251,13 +320,13 @@ conflict first because saving a resource can rewrite the scene.
 
 ## Known gaps
 
-- **Headless saves.** On 4.6+, `godot_exec` restores existing `.tres` and `.tscn` header UIDs
-  after `ResourceSaver.save`, but external references can still lose UIDs. Run
-  `godot_uid check` after a warning. Prefer editor saves for binary files and older engines.
-- **Undo after rollback.** A failed batch or a retry to back up a resource can leave one
-  empty undo step per affected scene. When Ctrl+Z reaches that step, nothing changes.
-- **Input blocking.** A blocked press can still trigger `is_action_just_pressed` for one
-  frame even though game nodes and polled input do not receive it.
+- **Headless saves of binary files.** `ResourceSaver.save` in a headless `godot_exec` drops the
+  UIDs that a `.res` or `.scn` file stores for the files it uses. It then loads them by path until
+  you save it in the editor. Before Godot 4.6, the file also loses its own UID, and the answer
+  lists it in `uids_lost`. Text files (`.tres`, `.tscn`) keep all their UIDs.
+- **Input blocking.** A blocked press can still trigger `is_action_just_pressed` and
+  `is_action_just_released` for one frame, even though game nodes and polled input do not
+  receive it.
 
 ## How it works
 

@@ -7,6 +7,58 @@ for PowerShell. Below, `<godot-mcp>` stands for the full path of the program:
 `%LOCALAPPDATA%\Programs\godot-mcp\godot-mcp.exe` on Windows (if you unpacked it elsewhere, use
 that path).
 
+## Codex and ChatGPT Desktop
+
+Download and unpack the [archive for your system](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/latest).
+Choose one method. If you already registered a standalone `godot` server, disable it before
+enabling the plugin so the client sees one set of tools.
+
+From the unpacked folder, run `./godot-mcp --install-plugin` (PowerShell:
+`.\godot-mcp.exe --install-plugin`). Restart ChatGPT Desktop, open **Plugins**, select
+your personal marketplace and install **Godot MCP**. With a recent Codex CLI on your
+`PATH`, add `--codex` to the installer command to do both steps at once. If only a
+Windows command wrapper is available, run the `codex plugin add` command the installer prints.
+
+Start a new local chat in the folder containing `project.godot` and ask the agent to
+open this project with Godot MCP and install the addon. Restart Godot if the project
+was already open. You can skip steps 1–3 below, but read
+[Before you hand over to the agent](#before-you-hand-over-to-the-agent). ChatGPT web can't
+start this local server.
+
+The installer adds a local entry to `~/.agents/plugins/marketplace.json` and copies the
+program, skill, logo and notices to `~/.agents/plugins/godot-mcp/<version>/`. The client
+uses its own installed copy. You can delete the download. For an update, repeat the
+installation with the new archive and refresh or reinstall the plugin in Desktop.
+Uninstall through **Plugins** or `codex plugin remove godot-mcp@personal` (substitute your
+marketplace name). This leaves the marketplace entry and the addon in your project.
+
+### GitHub marketplace
+
+If you already maintain `godot-mcp` on your client's `PATH`, you can install the skill
+and server configuration from GitHub instead. This option uses your existing executable.
+
+```bash
+codex plugin marketplace add Rui-Duarte-Oliveira/GodotMCP --sparse .agents/plugins --sparse plugins/godot-mcp
+codex plugin add godot-mcp@godot-tools
+```
+
+## MCP bundle
+
+If your client supports local binary MCP bundles, install `godot-mcp-3.3.3.mcpb` from
+[Releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases) through the client.
+The bundle includes the programs for all three systems. You can skip steps 1–3 below.
+In [Claude Desktop](https://support.claude.com/en/articles/10949351-get-started-with-local-mcp-servers-on-claude-desktop),
+use **Install Extension** in the advanced extension settings.
+
+1. Select the folder containing `project.godot` when the client asks for your Godot project.
+2. Ask your agent to install the Godot MCP addon in that project. The
+   `godot_project` action `install_addon` copies the addon and enables it in `project.godot`.
+3. Restart Godot if the project was already open. Ask your agent to check `godot_status`.
+4. Read [Before you hand over to the agent](#before-you-hand-over-to-the-agent).
+
+To update, install the new bundle through the same client. If the client doesn't support
+bundles or you want the smaller download for your system, use the archive below.
+
 ## 1. The program
 
 Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases),
@@ -15,13 +67,13 @@ Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Ol
 folder of your own:
 
 ```bash
-mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.2-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
+mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.3-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
 ```
 
 On macOS, use the `macos-arm64` archive in that command.
 
 ```powershell
-Expand-Archive godot-mcp-3.3.2-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
+Expand-Archive godot-mcp-3.3.3-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
 ```
 
 The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `INSTALL.md` (a short version of
@@ -91,7 +143,13 @@ Use the program's full path, and on Windows `godot-mcp.exe` itself (no `cmd /c`)
 Use `--scope project` to save the configuration in `.mcp.json` if the installation path
 is the same on every machine.
 
-**Codex** (`~/.codex/config.toml`):
+**Codex and ChatGPT Desktop** share [local MCP settings](https://developers.openai.com/codex/mcp/).
+In the desktop app, go to **Settings → MCP servers → Add server**. Choose **STDIO**,
+enter the full path to the executable as the command and your project folder as the
+argument. Save and restart. ChatGPT web doesn't read this local configuration.
+
+Alternatively, run `codex mcp add godot -- godot-mcp "/path/to/your/project"` with
+the program on your `PATH`, or edit `~/.codex/config.toml` directly:
 
 ```toml
 [mcp_servers.godot]
@@ -109,10 +167,18 @@ the backslashes stay literal) and `args = ["C:/path/to/your/project"]`.
 **Cursor** (`.cursor/mcp.json` in the project):
 
 ```json
-{ "mcpServers": { "godot": { "command": "/home/you/.local/opt/godot-mcp/godot-mcp" } } }
+{ "mcpServers": { "godot": { "type": "stdio", "command": "godot-mcp", "args": ["/path/to/your/project"] } } }
 ```
 
-On Windows: `{ "mcpServers": { "godot": { "command": "C:/Users/you/AppData/Local/Programs/godot-mcp/godot-mcp.exe" } } }`.
+**VS Code** (`.vscode/mcp.json` in the project):
+
+```json
+{ "servers": { "godot": { "type": "stdio", "command": "godot-mcp", "args": ["${workspaceFolder}"] } } }
+```
+
+In both examples, replace `godot-mcp` with its full path if it isn't on the client's
+`PATH`. On Windows, use forward slashes, e.g. `C:/Users/you/AppData/Local/Programs/godot-mcp/godot-mcp.exe`.
+For VS Code, open the folder containing `project.godot` as the workspace.
 
 Then teach the agent how to work through the tools instead of editing Godot's files by hand: copy
 [`SKILL.md`](agent-skill/SKILL.md) and [`gotchas.md`](agent-skill/gotchas.md) from the archive's
@@ -148,8 +214,52 @@ They cover Claude Code's file-editing tools and the shell commands it recognizes
 
 Open your project in the Godot editor as usual. The agent connects to it by itself; a small
 **● Agent working (claude) — Stop** indicator appears in the editor toolbar while it works, and
-a toast says when it is done. Without an open editor, the agent can still do file-level work
+a toast appears when its session ends. Without an open editor, the agent can still do file-level work
 (scripts, validation, tests, export) or start an editor itself.
+
+### Before you hand over to the agent
+
+Do this before your first request and each time after:
+
+1. Save your scenes, scripts and resources. Godot MCP expects to be the only one changing the
+   project while an agent works.
+2. Let the agent finish before you change the project again. Wait for its final answer: the toast
+   also appears after two minutes without calls by default. You can watch in the editor, or press
+   **Stop** to interrupt it. Work that already started may still finish.
+3. Review the changes, then continue.
+
+Several agents can read at the same time. Let only one change the project at a time, also with
+tools other than Godot MCP. The program does not lock the project. See
+[what it checks](../README.md#editing-with-an-agent).
+
+### Working in project copies
+
+Two agents that both write need two folders, for example a Git worktree or a plain copy.
+
+- **One server per copy.** A client connection has one open project, and its subagents share it.
+  Start a client in each copy, or point its server at that folder. The session (its status, `end`
+  and `revert`) also belongs to one connection.
+- **Leave out `.godot/mcp` when you copy a folder.** Its `editor.json` would connect the
+  copy's server to the editor of the first project.
+- **Starting Godot yourself.** With `GODOT_MCP_WORKER=1`, an editor process (`--editor`, `--import`,
+  `--export-release`) loads the plugin but the plugin does nothing, so you don't have to
+  disable it in `project.godot`. Set the variable only for the one command that starts Godot on the
+  copy, never for the whole system or in the MCP client's settings.
+
+  ```sh
+  GODOT_MCP_WORKER=1 godot --headless --import --path ../game-copy
+  ```
+
+  ```powershell
+  $env:GODOT_MCP_WORKER = "1"; godot --headless --import --path ..\game-copy; Remove-Item Env:GODOT_MCP_WORKER
+  ```
+
+  `godot_editor start` ignores an inherited variable.
+- **`user://` is shared.** Godot picks that folder by the project's name, so all copies read and
+  write the same saves, settings and logs. `godot_test` uses a temporary folder on Windows and Linux.
+  For other runs, use different file names or run them one after another.
+
+### Finding Godot
 
 The server looks for the Godot binary in this order:
 
@@ -190,7 +300,8 @@ process, so the server could not match its pid to the editor.
 | `export_dir` | `build` | Where exports go |
 
 Environment variables: `GODOT_BIN`, `GODOT_PROJECT`, `GODOT_MCP_IDLE_SECONDS`,
-`GODOT_MCP_ALLOW_EXEC`, `GODOT_MCP_TOOLSETS`, `GODOT_MCP_EXPORT_DIR`.
+`GODOT_MCP_ALLOW_EXEC`, `GODOT_MCP_TOOLSETS`, `GODOT_MCP_EXPORT_DIR`. `GODOT_MCP_WORKER` is only for
+single commands on [project copies](#working-in-project-copies).
 
 ## Safety, in short
 
@@ -199,13 +310,18 @@ Environment variables: `GODOT_BIN`, `GODOT_PROJECT`, `GODOT_MCP_IDLE_SECONDS`,
   folder's permissions, which under your user folder means only you and administrators).
 - Writes stay inside the project (`res://`) and `user://`.
 - No shell: the server only runs Godot, with argument lists, and stops what it started.
-- A file you changed since the agent read it is never overwritten; scenes you have open with
-  unsaved changes are edited live in the editor, never on disk.
+- These checks catch accidents. They do not make it safe to edit at the same time as the agent.
+  The file and script tools refuse to write a file that changed since the agent read it, or a scene,
+  script or resource with unsaved changes in an editor that runs the addon. Text in the shader
+  editor is not checked. Scenes with unsaved changes are edited live
+  in the editor, and saving them writes your changes too. GDScript snippets and edits made outside
+  the tools skip these checks and the backups. Stop the editor before using other tools to
+  change scripts inside folders marked with `.gdignore`. Godot omits them from the editor index.
 - Every editor edit is one undo step named `MCP: …`. The first time a session writes a file,
   the original is copied to `.godot/mcp/backup/<session>/` (also before the agent saves a scene
   in the editor); `godot_session revert` restores it, but never over a change you made after the
-  agent wrote the file, nor a scene the agent saved with your unsaved edits in it (unless it passes
-  `force`).
+  agent wrote the file, nor a scene or resource the agent saved with your unsaved edits in it
+  (unless it passes `force`).
 - When the agent's session ends, the server releases the input it holds in games and lets your
   own keyboard and mouse back in (`godot_input block`).
 - No telemetry. The only external request is a background check of the public GodotMCP

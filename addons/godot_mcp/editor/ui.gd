@@ -78,13 +78,13 @@ func preset(p: Dictionary) -> Variant:
 		return target
 	var root: Node = target[0]
 	var c: Control = target[1]
-	var name := str(p.get("preset", "")).to_lower().trim_prefix("preset_")
-	var index := PRESETS.find(name)
+	var name: String = str(p.get("preset", "")).to_lower().trim_prefix("preset_")
+	var index: int = PRESETS.find(name)
 	if index == -1:
 		return ctx.err(
 			'Unknown preset "%s"; use one of %s.' % [name, ", ".join(PackedStringArray(PRESETS))]
 		)
-	var mode := MODES.find(str(p.get("mode", "keep_size")).to_lower().trim_prefix("preset_mode_"))
+	var mode: int = MODES.find(str(p.get("mode", "keep_size")).to_lower().trim_prefix("preset_mode_"))
 	if mode == -1:
 		return ctx.err("Unknown mode; use one of %s." % ", ".join(PackedStringArray(MODES)))
 	if c.get_parent() is Container:
@@ -94,7 +94,7 @@ func preset(p: Dictionary) -> Variant:
 				% [ctx.rel(root, c), c.get_parent().get_class()]
 			)
 		)
-	var margin := int(p.get("margin", 0))
+	var margin: int = int(p.get("margin", 0))
 	return _edit(
 		root,
 		c,
@@ -114,14 +114,14 @@ func sizing(p: Dictionary) -> Variant:
 		return target
 	var root: Node = target[0]
 	var c: Control = target[1]
-	var values := {}
-	for key in ["horizontal", "vertical"]:
+	var values: Dictionary = {}
+	for key: String in ["horizontal", "vertical"]:
 		if p.get(key) == null:
 			continue
 		var prop: String = "size_flags_" + key
-		var flags := _size_flags(p[key])
+		var flags: int = _size_flags(p[key])
 		if flags < 0:
-			var message := (
+			var message: String = (
 				"Bad %s flags %s; use fill, expand, shrink_center, shrink_end, shrink_begin or fill|expand."
 				% [key, JSON.stringify(p[key])]
 			)
@@ -130,13 +130,13 @@ func sizing(p: Dictionary) -> Variant:
 	if p.get("stretch") != null:
 		values["size_flags_stretch_ratio"] = float(p.stretch)
 	if p.get("min_size") != null:
-		var parsed := ctx.parse_for(c, "custom_minimum_size", p.min_size)
+		var parsed: Dictionary = ctx.parse_for(c, "custom_minimum_size", p.min_size)
 		if parsed.has("_error"):
 			return parsed
 		values["custom_minimum_size"] = parsed.value
 	if values.is_empty():
 		return ctx.err("Pass horizontal, vertical, stretch or min_size.")
-	var what := "sizing of %s" % ctx.rel(root, c)
+	var what: String = "sizing of %s" % ctx.rel(root, c)
 	return _edit(root, c, what, values.keys(), func() -> void: _set_props(c, values))
 
 
@@ -146,7 +146,7 @@ func theme(p: Dictionary) -> Variant:
 		return target
 	var root: Node = target[0]
 	var c: Control = target[1]
-	var kind := str(p.get("kind", ""))
+	var kind: String = str(p.get("kind", ""))
 	if not THEME_KINDS.has(kind):
 		return ctx.err(
 			(
@@ -154,12 +154,12 @@ func theme(p: Dictionary) -> Variant:
 				% [kind, ", ".join(PackedStringArray(THEME_KINDS.keys()))]
 			)
 		)
-	var name := str(p.get("name", ""))
-	var prop := "theme_override_%s/%s" % [THEME_KINDS[kind][0], name]
+	var name: String = str(p.get("name", ""))
+	var prop: String = "theme_override_%s/%s" % [THEME_KINDS[kind][0], name]
 	if Value.property_info(c, prop).is_empty():
 		var known: PackedStringArray = []
-		var prefix := "theme_override_%s/" % THEME_KINDS[kind][0]
-		for info in c.get_property_list():
+		var prefix: String = "theme_override_%s/" % THEME_KINDS[kind][0]
+		for info: Dictionary in c.get_property_list():
 			if str(info.name).begins_with(prefix):
 				known.append(str(info.name).trim_prefix(prefix))
 		return ctx.err(
@@ -167,7 +167,7 @@ func theme(p: Dictionary) -> Variant:
 		)
 	var value: Variant = null
 	if p.get("value") != null:
-		var parsed := ctx.parse(p.value, THEME_KINDS[kind][1])
+		var parsed: Dictionary = ctx.parse(p.value, THEME_KINDS[kind][1])
 		if parsed.has("_error"):
 			return parsed
 		value = parsed.value
@@ -181,7 +181,7 @@ func theme(p: Dictionary) -> Variant:
 					% [kind, THEME_CLASSES[kind]]
 				)
 			)
-	var what := ("remove %s override %s" if value == null else "%s override %s") % [kind, name]
+	var what: String = ("remove %s override %s" if value == null else "%s override %s") % [kind, name]
 	return _edit(
 		root, c, "%s on %s" % [what, ctx.rel(root, c)], [prop], func() -> void: c.set(prop, value)
 	)
@@ -193,16 +193,16 @@ func focus(p: Dictionary) -> Variant:
 		return target
 	var root: Node = target[0]
 	var c: Control = target[1]
-	var wanted := {}
+	var wanted: Dictionary = {}
 	if bool(p.get("auto", false)):
-		var suggested := _suggest(c, _focusables(root, root))
-		for dir in suggested:
+		var suggested: Dictionary = _suggest(c, _focusables(root, root))
+		for dir: String in suggested:
 			if str(c.get(DIRECTIONS[dir])).is_empty():
 				wanted[dir] = suggested[dir]
 	var given: Dictionary = (
 		p.get("neighbors", {}) if typeof(p.get("neighbors")) == TYPE_DICTIONARY else {}
 	)
-	for dir in given:
+	for dir: String in given:
 		if not DIRECTIONS.has(dir):
 			return ctx.err(
 				(
@@ -215,8 +215,8 @@ func focus(p: Dictionary) -> Variant:
 		return ctx.err(
 			'Pass neighbors: {left: "Path", …} or auto: true (no free direction had a suggestion).'
 		)
-	var values := {}
-	for dir in wanted:
+	var values: Dictionary = {}
+	for dir: String in wanted:
 		var path: String = wanted[dir]
 		if path.is_empty():
 			values[DIRECTIONS[dir]] = NodePath()
@@ -227,27 +227,27 @@ func focus(p: Dictionary) -> Variant:
 		if not other is Control:
 			return ctx.err("Focus neighbour %s is not a Control." % path)
 		values[DIRECTIONS[dir]] = c.get_path_to(other)
-	var what := "focus neighbours of %s" % ctx.rel(root, c)
+	var what: String = "focus neighbours of %s" % ctx.rel(root, c)
 	return _edit(root, c, what, values.keys(), func() -> void: _set_props(c, values))
 
 
 ## Focusable Controls under `node` with their neighbours and geometric suggestions for unset ones.
 func focus_list(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
 	var under: Node = t[1]
-	var all := _focusables(root, root)
+	var all: Array[Control] = _focusables(root, root)
 	var out: Array = []
 	for c: Control in _focusables(root, under):
-		var entry := {"node": ctx.rel(root, c)}
-		var suggested := _suggest(c, all)
-		var missing := {}
-		for dir in DIRECTIONS:
+		var entry: Dictionary = {"node": ctx.rel(root, c)}
+		var suggested: Dictionary = _suggest(c, all)
+		var missing: Dictionary = {}
+		for dir: String in DIRECTIONS:
 			var path: NodePath = c.get(DIRECTIONS[dir])
 			if not path.is_empty():
-				var other := c.get_node_or_null(path)
+				var other: Node = c.get_node_or_null(path)
 				entry[dir] = ctx.rel(root, other) if other != null else "missing: " + str(path)
 			elif suggested.has(dir):
 				missing[dir] = suggested[dir]
@@ -260,16 +260,16 @@ func focus_list(p: Dictionary) -> Variant:
 ## Lays the scene out at `size` (as the project's stretch settings would) in an offscreen
 ## viewport and reports visible Controls outside it and partially overlapping siblings.
 func audit(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
 	var under: Node = t[1]
-	var size := "%dx%d" % [
+	var size: String = "%dx%d" % [
 		ProjectSettings.get_setting("display/window/size/viewport_width", 1152),
 		ProjectSettings.get_setting("display/window/size/viewport_height", 648),
 	]
-	var parts := str(p.get("size", size)).to_lower().split("x")
+	var parts: PackedStringArray = str(p.get("size", size)).to_lower().split("x")
 	if (
 		parts.size() != 2
 		or not parts[0].is_valid_int()
@@ -278,8 +278,8 @@ func audit(p: Dictionary) -> Variant:
 		or int(parts[1]) <= 0
 	):
 		return ctx.err('Pass size as "WIDTHxHEIGHT", e.g. "1920x3240".')
-	var layout := _layout_size(Vector2(int(parts[0]), int(parts[1])))
-	var viewport := SubViewport.new()
+	var layout: Vector2 = _layout_size(Vector2(int(parts[0]), int(parts[1])))
+	var viewport: SubViewport = SubViewport.new()
 	viewport.size = Vector2i(roundi(layout.x), roundi(layout.y))
 	viewport.disable_3d = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -287,15 +287,15 @@ func audit(p: Dictionary) -> Variant:
 	viewport.add_child(copy)
 	# In the plugin's branch the copy inherits the editor theme, which changes minimum sizes.
 	root.add_child(viewport, false, Node.INTERNAL_MODE_BACK)
-	var tree := ctx.plugin.get_tree()
-	for i in 3:
+	var tree: SceneTree = ctx.plugin.get_tree()
+	for i: int in 3:
 		await tree.process_frame
 	if not is_instance_valid(copy) or not is_instance_valid(under):
 		if is_instance_valid(viewport):
 			viewport.queue_free()
 		return ctx.err("The scene changed during layout; open it again and retry the audit.")
 	var start: Node = copy if under == root else copy.get_node_or_null(root.get_path_to(under))
-	var screen := Rect2(Vector2.ZERO, layout)
+	var screen: Rect2 = Rect2(Vector2.ZERO, layout)
 	var offscreen: Array = []
 	var overlaps: Array = []
 	var visited: Array[Control] = []
@@ -307,7 +307,7 @@ func audit(p: Dictionary) -> Variant:
 		if n is CanvasItem and not (n as CanvasItem).is_visible_in_tree():
 			continue
 		var siblings: Array[Control] = []
-		for child in n.get_children():
+		for child: Node in n.get_children():
 			stack.append(child)
 			if (
 				child is Control
@@ -319,7 +319,7 @@ func audit(p: Dictionary) -> Variant:
 			_overlaps(copy, siblings, screen, overlaps)
 		if n is Control and _area((n as Control).get_global_rect()) > 0.0:
 			visited.append(n)
-			var rect := (n as Control).get_global_rect()
+			var rect: Rect2 = (n as Control).get_global_rect()
 			if not screen.encloses(rect):
 				offscreen.append(
 					{
@@ -328,9 +328,9 @@ func audit(p: Dictionary) -> Variant:
 						"outside": _outside(rect, screen),
 					}
 				)
-	var covered := _covered(copy, visited)
+	var covered: Array = _covered(copy, visited)
 	viewport.queue_free()
-	var result := {
+	var result: Dictionary = {
 		"layout": "%dx%d" % [roundi(layout.x), roundi(layout.y)],
 		"offscreen": offscreen.slice(0, MAX_REPORT),
 		"overlaps": overlaps.slice(0, MAX_REPORT),
@@ -346,20 +346,20 @@ func audit(p: Dictionary) -> Variant:
 ## Applies `change` to `c`, records the before/after values of `props` as one undo action and
 ## returns the properties that changed.
 func _edit(root: Node, c: Control, what: String, props: Array, change: Callable) -> Variant:
-	var before := {}
-	for prop in props:
+	var before: Dictionary = {}
+	for prop: String in props:
 		before[prop] = c.get(prop)
 	change.call()
-	var after := {}
+	var after: Dictionary = {}
 	var changed: Array = []
-	for prop in props:
+	for prop: String in props:
 		after[prop] = c.get(prop)
 		if after[prop] != before[prop] or typeof(after[prop]) != typeof(before[prop]):
 			changed.append("%s:%s" % [ctx.rel(root, c), prop])
 	_set_props(c, before)
 	if changed.is_empty():
 		return {"changed": []}
-	var ur := ctx.begin(what, root)
+	var ur: EditorUndoRedoManager = ctx.begin(what, root)
 	# One method call per direction: anchors must be set before offsets, in both directions.
 	ur.add_do_method(self, "_set_props", c, after)
 	ur.add_undo_method(self, "_set_props", c, before)
@@ -368,12 +368,12 @@ func _edit(root: Node, c: Control, what: String, props: Array, change: Callable)
 
 
 func _set_props(c: Object, values: Dictionary) -> void:
-	for prop in values:
+	for prop: String in values:
 		c.set(prop, values[prop])
 
 
 func _control(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	if not t[1] is Control:
@@ -387,7 +387,7 @@ func _control(p: Dictionary) -> Variant:
 func _size_flags(raw: Variant) -> int:
 	if typeof(raw) in [TYPE_INT, TYPE_FLOAT] or str(raw).is_valid_int():
 		return int(raw)
-	var names := {
+	var names: Dictionary = {
 		"shrink_begin": 0,
 		"begin": 0,
 		"fill": 1,
@@ -396,9 +396,9 @@ func _size_flags(raw: Variant) -> int:
 		"shrink_center": 4,
 		"shrink_end": 8,
 	}
-	var total := 0
-	for part in str(raw).to_lower().split("|"):
-		var name := part.strip_edges().trim_prefix("size_")
+	var total: int = 0
+	for part: String in str(raw).to_lower().split("|"):
+		var name: String = part.strip_edges().trim_prefix("size_")
 		if not names.has(name):
 			return -1
 		total |= int(names[name])
@@ -408,12 +408,12 @@ func _size_flags(raw: Variant) -> int:
 ## Grow direction Godot's own anchor presets use (Control::set_grow_direction_preset).
 func _grow(index: int, horizontal: bool) -> int:
 	var name: String = PRESETS[index]
-	var begin := (
+	var begin: Array = (
 		["top_right", "bottom_right", "center_right", "right_wide"]
 		if horizontal
 		else ["bottom_left", "bottom_right", "center_bottom", "bottom_wide"]
 	)
-	var end := (
+	var end: Array = (
 		["top_left", "bottom_left", "center_left", "left_wide"]
 		if horizontal
 		else ["top_left", "top_right", "center_top", "top_wide"]
@@ -434,7 +434,7 @@ func _focusables(_root: Node, under: Node) -> Array[Control]:
 			continue
 		if n is Control and (n as Control).focus_mode != Control.FOCUS_NONE:
 			out.append(n)
-		for i in range(n.get_child_count() - 1, -1, -1):
+		for i: int in range(n.get_child_count() - 1, -1, -1):
 			stack.append(n.get_child(i))
 	return out
 
@@ -442,15 +442,15 @@ func _focusables(_root: Node, under: Node) -> Array[Control]:
 ## Nearest focusable Control in each direction (scene-relative paths); next/previous follow
 ## reading order (top to bottom, then left to right).
 func _suggest(c: Control, all: Array[Control]) -> Dictionary:
-	var root := EditorInterface.get_edited_scene_root()
-	var center := c.get_global_rect().get_center()
-	var best := {}
-	var score := {}
-	for other in all:
+	var root: Node = EditorInterface.get_edited_scene_root()
+	var center: Vector2 = c.get_global_rect().get_center()
+	var best: Dictionary = {}
+	var score: Dictionary = {}
+	for other: Control in all:
 		if other == c:
 			continue
-		var d := other.get_global_rect().get_center() - center
-		var candidates := {}
+		var d: Vector2 = other.get_global_rect().get_center() - center
+		var candidates: Dictionary = {}
 		if d.x < -1.0:
 			candidates.left = -d.x + 2.0 * absf(d.y)
 		if d.x > 1.0:
@@ -459,18 +459,18 @@ func _suggest(c: Control, all: Array[Control]) -> Dictionary:
 			candidates.top = -d.y + 2.0 * absf(d.x)
 		if d.y > 1.0:
 			candidates.bottom = d.y + 2.0 * absf(d.x)
-		for dir in candidates:
+		for dir: String in candidates:
 			if not score.has(dir) or candidates[dir] < score[dir]:
 				score[dir] = candidates[dir]
 				best[dir] = ctx.rel(root, other)
-	var order := all.duplicate()
+	var order: Array = all.duplicate()
 	order.sort_custom(
 		func(a: Control, b: Control) -> bool:
-			var ra := a.get_global_rect().get_center()
-			var rb := b.get_global_rect().get_center()
+			var ra: Vector2 = a.get_global_rect().get_center()
+			var rb: Vector2 = b.get_global_rect().get_center()
 			return ra.y < rb.y - 1.0 or (absf(ra.y - rb.y) <= 1.0 and ra.x < rb.x)
 	)
-	var i := order.find(c)
+	var i: int = order.find(c)
 	if order.size() > 1:
 		best.next = ctx.rel(root, order[(i + 1) % order.size()])
 		best.previous = ctx.rel(root, order[(i - 1 + order.size()) % order.size()])
@@ -479,16 +479,16 @@ func _suggest(c: Control, all: Array[Control]) -> Dictionary:
 
 ## Viewport size the project's stretch settings give for a window of `window` pixels.
 func _layout_size(window: Vector2) -> Vector2:
-	var mode := str(ProjectSettings.get_setting("display/window/stretch/mode", "disabled"))
+	var mode: String = str(ProjectSettings.get_setting("display/window/stretch/mode", "disabled"))
 	if mode == "disabled":
 		return window
-	var base := Vector2(
+	var base: Vector2 = Vector2(
 		float(ProjectSettings.get_setting("display/window/size/viewport_width", 1152)),
 		float(ProjectSettings.get_setting("display/window/size/viewport_height", 648))
 	)
-	var aspect := str(ProjectSettings.get_setting("display/window/stretch/aspect", "keep"))
-	var base_ratio := base.x / base.y
-	var window_ratio := window.x / window.y
+	var aspect: String = str(ProjectSettings.get_setting("display/window/stretch/aspect", "keep"))
+	var base_ratio: float = base.x / base.y
+	var window_ratio: float = window.x / window.y
 	if aspect == "ignore" or is_equal_approx(base_ratio, window_ratio):
 		return base
 	if base_ratio < window_ratio:
@@ -501,11 +501,11 @@ func _layout_size(window: Vector2) -> Vector2:
 
 ## Overlaps of the on-screen parts of sibling rects.
 func _overlaps(copy: Node, siblings: Array[Control], screen: Rect2, out: Array) -> void:
-	for i in siblings.size():
-		var a := siblings[i].get_global_rect().intersection(screen)
-		for j in range(i + 1, siblings.size()):
-			var b := siblings[j].get_global_rect().intersection(screen)
-			var hit := a.intersection(b)
+	for i: int in siblings.size():
+		var a: Rect2 = siblings[i].get_global_rect().intersection(screen)
+		for j: int in range(i + 1, siblings.size()):
+			var b: Rect2 = siblings[j].get_global_rect().intersection(screen)
+			var hit: Rect2 = a.intersection(b)
 			# Enclosure (a background behind content) is a deliberate layering, not a clash.
 			if _area(hit) > 0.0 and not a.encloses(b) and not b.encloses(a):
 				out.append(
@@ -520,16 +520,16 @@ func _overlaps(copy: Node, siblings: Array[Control], screen: Rect2, out: Array) 
 ## last drawn first. MOUSE_FILTER_PASS hands a click to the Control's parents, not to what it covers.
 func _covered(copy: Node, visited: Array[Control]) -> Array:
 	var out: Array = []
-	for i in visited.size():
-		var button := visited[i] as BaseButton
+	for i: int in visited.size():
+		var button: BaseButton = visited[i] as BaseButton
 		if button == null:
 			continue
-		var rect := Controls.visible_rect(button)
+		var rect: Rect2 = Controls.visible_rect(button)
 		if not rect.has_area():
 			continue
-		for j in visited.size():
-			var cover := visited[j]
-			var above := _layer(cover) - _layer(button)
+		for j: int in visited.size():
+			var cover: Control = visited[j]
+			var above: int = _layer(cover) - _layer(button)
 			if (
 				(above > 0 or (above == 0 and j < i))
 				and cover.mouse_filter != Control.MOUSE_FILTER_IGNORE
@@ -543,7 +543,7 @@ func _covered(copy: Node, visited: Array[Control]) -> Array:
 
 
 func _layer(c: Control) -> int:
-	var canvas := c.get_canvas_layer_node()
+	var canvas: CanvasLayer = c.get_canvas_layer_node()
 	return canvas.layer if canvas != null else 0
 
 

@@ -40,14 +40,14 @@ func uniforms(p: Dictionary) -> Variant:
 		return r
 	var mat: ShaderMaterial = r.res
 	var list: Array = []
-	for info in mat.shader.get_shader_uniform_list():
+	for info: Dictionary in mat.shader.get_shader_uniform_list():
 		if (
 			int(info.usage)
 			& (PROPERTY_USAGE_GROUP | PROPERTY_USAGE_SUBGROUP | PROPERTY_USAGE_CATEGORY)
 		):
 			continue
 		var name: String = info.name
-		var row := {"name": name, "type": type_string(int(info.type))}
+		var row: Dictionary = {"name": name, "type": type_string(int(info.type))}
 		var value: Variant = mat.get_shader_parameter(name)
 		var def: Variant = RenderingServer.shader_get_parameter_default(mat.shader.get_rid(), name)
 		if def == null:
@@ -56,7 +56,7 @@ func uniforms(p: Dictionary) -> Variant:
 		if value != null and def != null and value != def:
 			row["default"] = ctx.out(def)
 		list.append(row)
-	var shader_path := mat.shader.resource_path
+	var shader_path: String = mat.shader.resource_path
 	return {
 		"shader":
 		shader_path if not shader_path.contains("::") else "<built-in %s>" % mat.shader.get_class(),
@@ -69,29 +69,29 @@ func set_uniform(p: Dictionary) -> Variant:
 	if ctx.is_err(r):
 		return r
 	var mat: ShaderMaterial = r.res
-	var name := str(p.get("name", ""))
-	var type := -1
-	for info in mat.shader.get_shader_uniform_list():
+	var name: String = str(p.get("name", ""))
+	var type: int = -1
+	for info: Dictionary in mat.shader.get_shader_uniform_list():
 		if info.name == name:
 			type = int(info.type)
 	if type == -1:
 		return ctx.err('The shader has no uniform "%s"; list them with the uniforms action.' % name)
-	var parsed := ctx.parse(p.get("value"), type)
+	var parsed: Dictionary = ctx.parse(p.get("value"), type)
 	if parsed.has("_error"):
 		return ctx.err("%s: %s" % [name, parsed._error])
-	var refused := _check_save(mat)
+	var refused: Dictionary = _check_save(mat)
 	if not refused.is_empty():
 		return refused
 	var root: Node = r.root
-	var ur := Props.begin(ctx, "uniform %s %s" % [r.label, name], root if root != null else mat)
-	var saved := _record(
+	var ur: EditorUndoRedoManager = Props.begin(ctx, "uniform %s %s" % [r.label, name], root if root != null else mat)
+	var saved: String = _record(
 		ur,
 		mat,
 		[[mat, "set_shader_parameter", [name, parsed.value]]],
 		[[mat, "set_shader_parameter", [name, mat.get_shader_parameter(name)]]]
 	)
 	ctx.commit(root.scene_file_path if root != null else mat.resource_path)
-	var out := {"changed": ["%s:%s" % [r.label, name]]}
+	var out: Dictionary = {"changed": ["%s:%s" % [r.label, name]]}
 	if not saved.is_empty():
 		out["saved"] = [saved]
 	return out
@@ -103,9 +103,9 @@ func vs_list(p: Dictionary) -> Variant:
 		return r
 	var vs: VisualShader = r.vs
 	var nodes: Array = []
-	for id in vs.get_node_list(r.stage):
+	for id: int in vs.get_node_list(r.stage):
 		var n: VisualShaderNode = vs.get_node(r.stage, id)
-		var row := {
+		var row: Dictionary = {
 			"id": id, "class": n.get_class(), "position": ctx.out(vs.get_node_position(r.stage, id)),
 		}
 		row.merge(Props.compact(n, 0))
@@ -126,7 +126,7 @@ func vs_add(p: Dictionary) -> Variant:
 	var r: Variant = _visual(p, true)
 	if ctx.is_err(r):
 		return r
-	var cls := str(p.get("type", ""))
+	var cls: String = str(p.get("type", ""))
 	if (
 		not ClassDB.class_exists(cls)
 		or not ClassDB.is_parent_class(cls, "VisualShaderNode")
@@ -143,16 +143,16 @@ func vs_add(p: Dictionary) -> Variant:
 	if ctx.is_err(failed):
 		return failed
 	var vs: VisualShader = r.vs
-	var pos := Vector2.ZERO
+	var pos: Vector2 = Vector2.ZERO
 	if p.has("position"):
-		var parsed := ctx.parse(p.position, TYPE_VECTOR2)
+		var parsed: Dictionary = ctx.parse(p.position, TYPE_VECTOR2)
 		if parsed.has("_error"):
 			return ctx.err("position: %s" % parsed._error)
 		pos = parsed.value
-	var id := vs.get_valid_node_id(r.stage)
-	var ur := _begin(r, "add %s to" % cls)
+	var id: int = vs.get_valid_node_id(r.stage)
+	var ur: EditorUndoRedoManager = _begin(r, "add %s to" % cls)
 	ur.add_do_reference(n)
-	var out := _commit(
+	var out: Dictionary = _commit(
 		r, ur, [[vs, "add_node", [r.stage, n, pos, id]]], [[vs, "remove_node", [r.stage, id]]]
 	)
 	out["id"] = id
@@ -169,11 +169,11 @@ func vs_connect(p: Dictionary) -> Variant:
 		return ctx.err(
 			"Cannot connect %d:%d to %d:%d; check the port numbers and that it makes no loop." % l
 		)
-	var ur := _begin(r, "connect in")
+	var ur: EditorUndoRedoManager = _begin(r, "connect in")
 	var do_calls: Array = []
 	var undo_calls: Array = [[vs, "disconnect_nodes", [r.stage, l[0], l[1], l[2], l[3]]]]
 	# An input takes one connection: the new one replaces the old.
-	for c in vs.get_node_connections(r.stage):
+	for c: Dictionary in vs.get_node_connections(r.stage):
 		if c.to_node == l[2] and c.to_port == l[3]:
 			do_calls.append(
 				[vs, "disconnect_nodes", [r.stage, c.from_node, c.from_port, c.to_node, c.to_port]]
@@ -182,7 +182,7 @@ func vs_connect(p: Dictionary) -> Variant:
 				[vs, "connect_nodes", [r.stage, c.from_node, c.from_port, c.to_node, c.to_port]]
 			)
 	do_calls.append([vs, "connect_nodes", [r.stage, l[0], l[1], l[2], l[3]]])
-	var out := _commit(r, ur, do_calls, undo_calls)
+	var out: Dictionary = _commit(r, ur, do_calls, undo_calls)
 	out["connected"] = l
 	return out
 
@@ -195,8 +195,8 @@ func vs_disconnect(p: Dictionary) -> Variant:
 	var l: Array = r.link
 	if not vs.is_node_connection(r.stage, l[0], l[1], l[2], l[3]):
 		return ctx.err("%d:%d is not connected to %d:%d." % l)
-	var ur := _begin(r, "disconnect in")
-	var out := _commit(
+	var ur: EditorUndoRedoManager = _begin(r, "disconnect in")
+	var out: Dictionary = _commit(
 		r,
 		ur,
 		[[vs, "disconnect_nodes", [r.stage, l[0], l[1], l[2], l[3]]]],
@@ -211,21 +211,21 @@ func vs_remove(p: Dictionary) -> Variant:
 	if ctx.is_err(r):
 		return r
 	var vs: VisualShader = r.vs
-	var id := int(p.get("id", -1))
+	var id: int = int(p.get("id", -1))
 	if id < 2 or not vs.get_node_list(r.stage).has(id):
 		return ctx.err(
 			"No removable node %d in the %s stage (0 is the output node)." % [id, STAGES[r.stage]]
 		)
-	var n := vs.get_node(r.stage, id)
-	var ur := _begin(r, "remove node %d from" % id)
+	var n: VisualShaderNode = vs.get_node(r.stage, id)
+	var ur: EditorUndoRedoManager = _begin(r, "remove node %d from" % id)
 	ur.add_undo_reference(n)
 	var undo_calls: Array = [[vs, "add_node", [r.stage, n, vs.get_node_position(r.stage, id), id]]]
-	for c in vs.get_node_connections(r.stage):
+	for c: Dictionary in vs.get_node_connections(r.stage):
 		if c.from_node == id or c.to_node == id:
 			undo_calls.append(
 				[vs, "connect_nodes", [r.stage, c.from_node, c.from_port, c.to_node, c.to_port]]
 			)
-	var out := _commit(r, ur, [[vs, "remove_node", [r.stage, id]]], undo_calls)
+	var out: Dictionary = _commit(r, ur, [[vs, "remove_node", [r.stage, id]]], undo_calls)
 	out["removed"] = id
 	return out
 
@@ -235,7 +235,7 @@ func vs_set(p: Dictionary) -> Variant:
 	if ctx.is_err(r):
 		return r
 	var vs: VisualShader = r.vs
-	var id := int(p.get("id", -1))
+	var id: int = int(p.get("id", -1))
 	if not vs.get_node_list(r.stage).has(id):
 		return ctx.err("No node %d in the %s stage; list ids with vs_list." % [id, STAGES[r.stage]])
 	var root: Node = r.root
@@ -255,7 +255,7 @@ func vs_set(p: Dictionary) -> Variant:
 ## "material") of params.node. Returns {res, root (or null), label} or an error.
 func _resource(p: Dictionary) -> Variant:
 	if p.has("path"):
-		var path := ctx.normalize_path(str(p.path))
+		var path: String = ctx.normalize_path(str(p.path))
 		if not ResourceLoader.exists(path):
 			return ctx.err("Resource %s does not exist." % path)
 		return {"res": load(path), "root": null, "label": path}
@@ -265,10 +265,10 @@ func _resource(p: Dictionary) -> Variant:
 
 
 func _node_resource(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
-	var prop := str(p.get("property", "material"))
+	var prop: String = str(p.get("property", "material"))
 	if not prop in t[1]:
 		return ctx.err(
 			'%s has no property %s; pass property: "material_override" or similar.' % [p.node, prop]
@@ -292,19 +292,19 @@ func _material(p: Dictionary) -> Variant:
 
 ## Default written in the shader source (the headless renderer does not report defaults).
 func _code_default(shader: Shader, name: String, type: int) -> Variant:
-	var re := RegEx.create_from_string("uniform\\s+\\w+\\s+" + name + "\\b[^=;]*=\\s*([^;]+);")
-	var m := re.search(shader.code)
+	var re: RegEx = RegEx.create_from_string("uniform\\s+\\w+\\s+" + name + "\\b[^=;]*=\\s*([^;]+);")
+	var m: RegExMatch = re.search(shader.code)
 	if m == null:
 		return null
-	var text := m.get_string(1).strip_edges()
-	for glsl in [["ivec", "Vector%di"], ["vec", "Vector%d"]]:
-		var vm := RegEx.create_from_string("^" + glsl[0] + "([234])\\(").search(text)
+	var text: String = m.get_string(1).strip_edges()
+	for glsl: Array in [["ivec", "Vector%di"], ["vec", "Vector%d"]]:
+		var vm: RegExMatch = RegEx.create_from_string("^" + glsl[0] + "([234])\\(").search(text)
 		if vm != null:
-			var n := int(vm.get_string(1))
+			var n: int = int(vm.get_string(1))
 			var ctor: String = "Color" if type == TYPE_COLOR else glsl[1] % n
 			text = ctor + text.substr(vm.get_end() - 1)
 			break
-	var parsed := ctx.parse(text, type)
+	var parsed: Dictionary = ctx.parse(text, type)
 	return null if parsed.has("_error") else parsed.value
 
 
@@ -334,13 +334,13 @@ func _visual(p: Dictionary, editing: bool = false) -> Variant:
 		vs = (vs as ShaderMaterial).shader
 	if not vs is VisualShader:
 		return ctx.err("%s is not a VisualShader (or a material using one)." % r.label)
-	var stage := STAGES.find(str(p.get("stage", "fragment")))
+	var stage: int = STAGES.find(str(p.get("stage", "fragment")))
 	if stage == -1:
 		return ctx.err("stage must be one of %s." % ", ".join(STAGES))
 	r["vs"] = vs
 	r["stage"] = stage
 	if editing:
-		var refused := _check_save(vs)
+		var refused: Dictionary = _check_save(vs)
 		if not refused.is_empty():
 			return refused
 	return r
@@ -349,7 +349,7 @@ func _visual(p: Dictionary, editing: bool = false) -> Variant:
 func _commit(
 	r: Dictionary, ur: EditorUndoRedoManager, do_calls: Array, undo_calls: Array
 ) -> Dictionary:
-	var saved := _record(ur, r.vs, do_calls, undo_calls)
+	var saved: String = _record(ur, r.vs, do_calls, undo_calls)
 	var root: Node = r.root
 	ctx.commit(root.scene_file_path if root != null else (r.vs as Resource).resource_path)
 	return {"saved": [saved]} if not saved.is_empty() else {}
@@ -365,8 +365,8 @@ func _link(p: Dictionary) -> Variant:
 	if ctx.is_err(r):
 		return r
 	var vs: VisualShader = r.vs
-	var from := int(p.get("from", -1))
-	var to := int(p.get("to", -1))
+	var from: int = int(p.get("from", -1))
+	var to: int = int(p.get("to", -1))
 	var a: VisualShaderNode = (
 		vs.get_node(r.stage, from) if vs.get_node_list(r.stage).has(from) else null
 	)

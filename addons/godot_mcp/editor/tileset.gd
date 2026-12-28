@@ -37,22 +37,22 @@ func tileset(p: Dictionary) -> Variant:
 				return data
 			return {"tile": ctx.out(ctx.vec2i(p.tile)), "data": _data_props(data)}
 		var tiles: Array = []
-		for i in src.get_tiles_count():
+		for i: int in src.get_tiles_count():
 			var c: Vector2i = src.get_tile_id(i)
 			tiles.append([c.x, c.y])
 		return _with_atlas({"source": int(p.source), "tiles": tiles}, src)
-	var sources := {}
-	for i in ts.get_source_count():
-		var id := ts.get_source_id(i)
-		var src := ts.get_source(id)
-		var entry := {
+	var sources: Dictionary = {}
+	for i: int in ts.get_source_count():
+		var id: int = ts.get_source_id(i)
+		var src: TileSetSource = ts.get_source(id)
+		var entry: Dictionary = {
 			"type": src.get_class().trim_prefix("TileSet"), "tiles": src.get_tiles_count(),
 		}
 		sources[str(id)] = _with_atlas(entry, src)
 	var terrain_sets: Array = []
-	for s in ts.get_terrain_sets_count():
+	for s: int in ts.get_terrain_sets_count():
 		var terrains: Array = []
-		for i in ts.get_terrains_count(s):
+		for i: int in ts.get_terrains_count(s):
 			terrains.append(
 				{"name": ts.get_terrain_name(s, i), "color": ctx.out(ts.get_terrain_color(s, i))}
 			)
@@ -60,7 +60,7 @@ func tileset(p: Dictionary) -> Variant:
 			{"mode": TERRAIN_MODES[ts.get_terrain_set_mode(s)], "terrains": terrains}
 		)
 	var custom: Array = []
-	for i in ts.get_custom_data_layers_count():
+	for i: int in ts.get_custom_data_layers_count():
 		custom.append(
 			{
 				"name": ts.get_custom_data_layer_name(i),
@@ -96,21 +96,21 @@ func add_source(p: Dictionary) -> Variant:
 		if ctx.is_err(s):
 			return s
 		size = s
-	var src := TileSetAtlasSource.new()
+	var src: TileSetAtlasSource = TileSetAtlasSource.new()
 	src.texture = tex
 	src.texture_region_size = size
-	var image := tex.get_image()
+	var image: Image = tex.get_image()
 	if image.is_compressed():
 		image.decompress()
-	var grid := Vector2i(tex.get_size()) / size
-	for y in grid.y:
-		for x in grid.x:
+	var grid: Vector2i = Vector2i(tex.get_size()) / size
+	for y: int in grid.y:
+		for x: int in grid.x:
 			if not image.get_region(Rect2i(Vector2i(x, y) * size, size)).is_invisible():
 				src.create_tile(Vector2i(x, y))
-	var id := int(p.get("source", ts.get_next_source_id()))
+	var id: int = int(p.get("source", ts.get_next_source_id()))
 	if ts.has_source(id):
 		return ctx.err("Source %d already exists; omit source to use the next free id." % id)
-	var ur := ctx.begin("add atlas source %s" % tex.resource_path.get_file(), _context(p, ts))
+	var ur: EditorUndoRedoManager = ctx.begin("add atlas source %s" % tex.resource_path.get_file(), _context(p, ts))
 	ur.add_do_method(ts, "add_source", src, id)
 	ur.add_undo_method(ts, "remove_source", id)
 	ur.add_do_reference(src)
@@ -129,13 +129,13 @@ func add_tiles(p: Dictionary) -> Variant:
 	var cells: Variant = _cells(p.get("cells", []))
 	if ctx.is_err(cells):
 		return cells
-	var size := Vector2i.ONE
+	var size: Vector2i = Vector2i.ONE
 	if p.has("size"):
 		var s: Variant = ctx.vec2i(p.size)
 		if ctx.is_err(s):
 			return s
 		size = s
-	for c in cells:
+	for c: Vector2i in cells:
 		if src.has_tile(c) or not src.has_room_for_tile(c, size, 1, Vector2i.ZERO, 1):
 			return ctx.err(
 				(
@@ -143,7 +143,7 @@ func add_tiles(p: Dictionary) -> Variant:
 					% [size, c]
 				)
 			)
-	var ur := ctx.begin("add %d tiles" % cells.size(), _context(p, t.res))
+	var ur: EditorUndoRedoManager = ctx.begin("add %d tiles" % cells.size(), _context(p, t.res))
 	ur.add_do_method(self, "_tiles", src, cells, size, true)
 	ur.add_undo_method(self, "_tiles", src, cells, size, false)
 	ctx.commit(ctx.file_of(t.res))
@@ -156,12 +156,12 @@ func add_layer(p: Dictionary) -> Variant:
 	if ctx.is_err(t):
 		return t
 	var ts: TileSet = t.res
-	var kind := Common.enum_value(LAYER_KINDS, p.get("kind", ""))
+	var kind: int = Common.enum_value(LAYER_KINDS, p.get("kind", ""))
 	if kind < 0:
 		return ctx.err("kind must be one of %s." % ", ".join(LAYER_KINDS))
-	var name := str(p.get("name", ""))
-	var index := 0
-	var setup := {}
+	var name: String = str(p.get("name", ""))
+	var index: int = 0
+	var setup: Dictionary = {}
 	match LAYER_KINDS[kind]:
 		"physics":
 			index = ts.get_physics_layers_count()
@@ -169,20 +169,20 @@ func add_layer(p: Dictionary) -> Variant:
 			index = ts.get_navigation_layers_count()
 		"custom_data":
 			index = ts.get_custom_data_layers_count()
-			var type_name := str(p.get("value", "Variant"))
-			var type := TYPE_NIL
-			for i in TYPE_MAX:
+			var type_name: String = str(p.get("value", "Variant"))
+			var type: int = TYPE_NIL
+			for i: int in TYPE_MAX:
 				if type_string(i) == type_name:
 					type = i
 			setup = {"name": name, "type": type}
 		"terrain_set":
 			index = ts.get_terrain_sets_count()
-			var mode := Common.enum_value(TERRAIN_MODES, p.get("value", "match_corners_and_sides"))
+			var mode: int = Common.enum_value(TERRAIN_MODES, p.get("value", "match_corners_and_sides"))
 			if mode < 0:
 				return ctx.err("A terrain_set value is one of %s." % ", ".join(TERRAIN_MODES))
 			setup = {"mode": mode}
 		"terrain":
-			var set_i := int(p.get("terrain_set", 0))
+			var set_i: int = int(p.get("terrain_set", 0))
 			if set_i < 0 or set_i >= ts.get_terrain_sets_count():
 				return ctx.err(
 					"Terrain set %d does not exist; add one with kind terrain_set first." % set_i
@@ -196,7 +196,7 @@ func add_layer(p: Dictionary) -> Variant:
 				"name": name if not name.is_empty() else "Terrain %d" % index,
 				"color": color.value,
 			}
-	var ur := ctx.begin("add %s layer" % LAYER_KINDS[kind], _context(p, ts))
+	var ur: EditorUndoRedoManager = ctx.begin("add %s layer" % LAYER_KINDS[kind], _context(p, ts))
 	ur.add_do_method(self, "_layer_op", ts, LAYER_KINDS[kind], index, setup, true)
 	ur.add_undo_method(self, "_layer_op", ts, LAYER_KINDS[kind], index, setup, false)
 	ctx.commit(ctx.file_of(ts))
@@ -226,8 +226,8 @@ func tile(p: Dictionary) -> Variant:
 	var parsed: Array = []
 	var before: Array = []
 	var failure: Variant = null
-	for pair in pairs:
-		var exists := Common.has_property(data, pair[0])
+	for pair: Array in pairs:
+		var exists: bool = Common.has_property(data, pair[0])
 		if not exists and not pair[2]:
 			failure = (ctx.err(
 				(
@@ -253,7 +253,7 @@ func tile(p: Dictionary) -> Variant:
 	_set_props(data, before)
 	if failure != null:
 		return failure
-	var ur := ctx.begin("tile data %s" % p.get("tile", ""), _context(p, t.res))
+	var ur: EditorUndoRedoManager = ctx.begin("tile data %s" % p.get("tile", ""), _context(p, t.res))
 	ur.add_do_method(self, "_set_props", data, parsed)
 	ur.add_undo_method(self, "_set_props", data, before)
 	ctx.commit(ctx.file_of(t.res))
@@ -272,7 +272,7 @@ func _with_atlas(out: Dictionary, src: TileSetSource) -> Dictionary:
 
 
 func _tiles(src: TileSetAtlasSource, cells: Array, size: Vector2i, create: bool) -> void:
-	for c in cells:
+	for c: Vector2i in cells:
 		if create:
 			src.create_tile(c, size)
 		else:
@@ -317,16 +317,16 @@ func _layer_op(ts: TileSet, kind: String, index: int, setup: Dictionary, add: bo
 ## prebuilt TileData values, or an error.
 func _tile_pairs(ts: TileSet, values: Dictionary) -> Variant:
 	var pairs: Array = []
-	for key in values:
-		var prop := str(key)
-		var m := RegEx.create_from_string("^(physics|navigation)_layer_(\\d+)/polygon$").search(
+	for key: String in values:
+		var prop: String = str(key)
+		var m: RegExMatch = RegEx.create_from_string("^(physics|navigation)_layer_(\\d+)/polygon$").search(
 			prop
 		)
 		if m != null:
 			var pts: Dictionary = ctx.parse(values[key], TYPE_PACKED_VECTOR2_ARRAY)
 			if ctx.is_err(pts):
 				return pts
-			var layer := m.get_string(2)
+			var layer: String = m.get_string(2)
 			var count: int = (
 				ts.get_physics_layers_count()
 				if m.get_string(1) == "physics"
@@ -343,7 +343,7 @@ func _tile_pairs(ts: TileSet, values: Dictionary) -> Variant:
 				pairs.append(["physics_layer_%s/polygons_count" % layer, 1, true])
 				pairs.append(["physics_layer_%s/polygon_0/points" % layer, pts.value, true])
 			else:
-				var nav := NavigationPolygon.new()
+				var nav: NavigationPolygon = NavigationPolygon.new()
 				nav.vertices = pts.value
 				nav.add_polygon(PackedInt32Array(range(pts.value.size())))
 				pairs.append(["navigation_layer_%s/polygon" % layer, nav, true])
@@ -353,13 +353,13 @@ func _tile_pairs(ts: TileSet, values: Dictionary) -> Variant:
 
 
 func _set_props(obj: Object, pairs: Array) -> void:
-	for pair in pairs:
+	for pair: Array in pairs:
 		obj.set(pair[0], pair[1])
 
 
 func _data_props(data: TileData) -> Dictionary:
-	var out := {}
-	for name in Common.props(ctx, data):
+	var out: Dictionary = {}
+	for name: String in Common.props(ctx, data):
 		var value: Variant = data.get(name)
 		if name.contains("/") and (value == null or value == type_convert(null, typeof(value))):
 			continue
@@ -368,7 +368,7 @@ func _data_props(data: TileData) -> Dictionary:
 
 
 func _tileset(p: Dictionary) -> Variant:
-	var q := p.duplicate()
+	var q: Dictionary = p.duplicate()
 	if not q.has("path") and q.has("node") and not q.has("property"):
 		q.property = "tile_set"
 	var t: Variant = Common.target(ctx, q)
@@ -380,10 +380,10 @@ func _tileset(p: Dictionary) -> Variant:
 
 
 func _source(ts: TileSet, p: Dictionary) -> Variant:
-	var id := int(p.get("source", 0))
+	var id: int = int(p.get("source", 0))
 	if not ts.has_source(id):
 		return ctx.err('TileSet has no source %d; see action "tileset".' % id)
-	var src := ts.get_source(id)
+	var src: TileSetSource = ts.get_source(id)
 	if not src is TileSetAtlasSource:
 		return ctx.err(
 			"Source %d is a scenes collection; tiles and tile data need an atlas source." % id
@@ -395,7 +395,7 @@ func _tile_data(src: TileSetAtlasSource, p: Dictionary) -> Variant:
 	var coords: Variant = ctx.vec2i(p.get("tile"))
 	if ctx.is_err(coords):
 		return ctx.err('Pass tile: the atlas coords, like "Vector2i(0, 0)".')
-	var alt := int(p.get("alt", 0))
+	var alt: int = int(p.get("alt", 0))
 	if not src.has_tile(coords) or not src.has_alternative_tile(coords, alt):
 		return ctx.err(
 			'The source has no tile %s (alt %d); add it with action "add_tiles".' % [coords, alt]
@@ -413,7 +413,7 @@ func _cells(raw: Variant) -> Variant:
 	if typeof(raw) != TYPE_ARRAY or raw.is_empty():
 		return ctx.err('Pass cells: a list like ["Vector2i(0, 0)", [1, 0]].')
 	var out: Array = []
-	for item in raw:
+	for item: Variant in raw:
 		var v: Variant = ctx.vec2i(item)
 		if ctx.is_err(v):
 			return v

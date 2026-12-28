@@ -8,8 +8,8 @@ const Game := preload("res://addons/godot_mcp/runtime/handlers/game.gd")
 
 var rt: McpRuntimeCore
 ## Armed signal latches: id -> {node, signal, callable, fired, label}.
-var _latches := {}
-var _next_latch := 1
+var _latches: Dictionary = {}
+var _next_latch: int = 1
 var _monitor: Dictionary = {}
 
 
@@ -32,22 +32,22 @@ func eval(p: Dictionary) -> Variant:
 
 ## {signal, node?} -> {latch}: starts listening now, so a later wait cannot miss the emission.
 func arm(p: Dictionary) -> Variant:
-	var path := str(p.get("node", "."))
+	var path: String = str(p.get("node", "."))
 	var n: Variant = rt.find_node(path)
 	if typeof(n) == TYPE_DICTIONARY:
 		return n
 	var node: Node = n
-	var sig := str(p.get("signal", ""))
+	var sig: String = str(p.get("signal", ""))
 	if not node.has_signal(sig):
 		return rt.err('%s has no signal "%s".' % [path, sig])
-	var id := _next_latch
+	var id: int = _next_latch
 	_next_latch += 1
-	var latch := {"node": node, "signal": sig, "fired": false, "label": "%s of %s" % [sig, path]}
-	var argc := 0
-	for s in node.get_signal_list():
+	var latch: Dictionary = {"node": node, "signal": sig, "fired": false, "label": "%s of %s" % [sig, path]}
+	var argc: int = 0
+	for s: Dictionary in node.get_signal_list():
 		if s.name == sig:
 			argc = s.args.size()
-	var mark := func() -> void: latch.fired = true
+	var mark: Callable = func() -> void: latch.fired = true
 	latch.callable = mark.unbind(argc) if argc > 0 else mark
 	node.connect(sig, latch.callable)
 	_latches[id] = latch
@@ -56,15 +56,15 @@ func arm(p: Dictionary) -> Variant:
 
 ## Waits for one of {latch} | {signal, node} | {condition} | {seconds} | {frames}; `timeout` in s.
 func wait(p: Dictionary) -> Variant:
-	var tree := rt.get_tree()
-	var start := Time.get_ticks_msec()
-	var timeout := float(p.get("timeout", 10.0))
-	var deadline := start + int(timeout * 1000.0)
+	var tree: SceneTree = rt.get_tree()
+	var start: int = Time.get_ticks_msec()
+	var timeout: float = float(p.get("timeout", 10.0))
+	var deadline: int = start + int(timeout * 1000.0)
 	if p.has("seconds"):
 		await tree.create_timer(float(p.seconds), true, false, true).timeout
 		return {"waited": snappedf((Time.get_ticks_msec() - start) / 1000.0, 0.001)}
 	if p.has("frames"):
-		for i in clampi(int(p.frames), 0, 100000):
+		for i: int in clampi(int(p.frames), 0, 100000):
 			await tree.process_frame
 		return {"frames": int(p.frames)}
 	if p.has("signal") or p.has("latch"):
@@ -75,10 +75,10 @@ func wait(p: Dictionary) -> Variant:
 ## {op: "start"} begins per-frame sampling; {op: "stop"} returns FPS, memory, node/object counts.
 ## {op: "disarm"} drops every armed latch.
 func monitor(p: Dictionary) -> Variant:
-	var op := str(p.get("op", "start"))
-	var tree := rt.get_tree()
+	var op: String = str(p.get("op", "start"))
+	var tree: SceneTree = rt.get_tree()
 	if op == "disarm":
-		for id in _latches.keys():
+		for id: int in _latches.keys():
 			_disarm(id)
 		return {"disarmed": true}
 	if op == "start":
@@ -101,11 +101,11 @@ func monitor(p: Dictionary) -> Variant:
 		return rt.err("No soak monitor is running.")
 	if tree.process_frame.is_connected(_sample):
 		tree.process_frame.disconnect(_sample)
-	var m := _monitor
+	var m: Dictionary = _monitor
 	_monitor = {}
-	var seconds := (Time.get_ticks_usec() - int(m.start_usec)) / 1000000.0
-	var mb := 1.0 / (1024.0 * 1024.0)
-	var mem_end := Performance.get_monitor(Performance.MEMORY_STATIC)
+	var seconds: float = (Time.get_ticks_usec() - int(m.start_usec)) / 1000000.0
+	var mb: float = 1.0 / (1024.0 * 1024.0)
+	var mem_end: float = Performance.get_monitor(Performance.MEMORY_STATIC)
 	return {
 		"seconds": snappedf(seconds, 0.01),
 		"fps":
@@ -128,13 +128,13 @@ func monitor(p: Dictionary) -> Variant:
 
 ## Waits for {latch}, or for {signal, node} through a latch armed here.
 func _wait_latch(p: Dictionary, start: int, timeout: float, deadline: int) -> Variant:
-	var tree := rt.get_tree()
+	var tree: SceneTree = rt.get_tree()
 	if p.has("signal") and not p.has("latch"):
 		var armed: Variant = arm(p)
 		if armed.has("_error"):
 			return armed
 		p.latch = armed.latch
-	var id := int(p.latch)
+	var id: int = int(p.latch)
 	if not _latches.has(id):
 		return rt.err("Signal latch %d is unknown." % id)
 	var latch: Dictionary = _latches[id]
@@ -150,8 +150,8 @@ func _wait_latch(p: Dictionary, start: int, timeout: float, deadline: int) -> Va
 
 ## Waits until the {condition} expression is truthy.
 func _wait_condition(p: Dictionary, start: int, timeout: float, deadline: int) -> Variant:
-	var tree := rt.get_tree()
-	var condition := str(p.get("condition", ""))
+	var tree: SceneTree = rt.get_tree()
+	var condition: String = str(p.get("condition", ""))
 	if condition.is_empty():
 		return rt.err("A wait needs signal (with node), condition, seconds or frames.")
 	var made: Variant = Game.evaluator(rt, condition)
@@ -176,7 +176,7 @@ func _wait_condition(p: Dictionary, start: int, timeout: float, deadline: int) -
 
 
 func _sample() -> void:
-	var now := Time.get_ticks_usec()
+	var now: int = Time.get_ticks_usec()
 	_monitor.frames += 1
 	_monitor.max_frame_usec = maxi(int(_monitor.max_frame_usec), now - int(_monitor.last_usec))
 	_monitor.last_usec = now

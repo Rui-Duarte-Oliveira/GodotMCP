@@ -19,7 +19,7 @@ export function updateGodotCaches(project: Project, paths: string[]): void {
   updateUids(project, files);
   updateClasses(
     project,
-    files.filter((path) => path.endsWith(".gd")),
+    files.filter((path) => /\.gd$/i.test(path)),
   );
 }
 

@@ -3,17 +3,17 @@ extends RefCounted
 
 ## Minimal RIFF AVI with one MJPG video stream and an idx1 index.
 static func encode(frames: Array[PackedByteArray], fps: int, size: Vector2i) -> PackedByteArray:
-	var largest := 0
-	for f in frames:
+	var largest: int = 0
+	for f: PackedByteArray in frames:
 		largest = maxi(largest, f.size())
-	var o := PackedByteArray()
+	var o: PackedByteArray = PackedByteArray()
 	_cc(o, "RIFF")
 	_u32(o, 0)
 	_cc(o, "AVI ")
-	var hdrl := _list(o, "hdrl")
+	var hdrl: int = _list(o, "hdrl")
 	_cc(o, "avih")
 	_u32(o, 56)
-	for v in [
+	for v: int in [
 		1000000 / fps,
 		largest * fps,
 		0,
@@ -30,14 +30,14 @@ static func encode(frames: Array[PackedByteArray], fps: int, size: Vector2i) -> 
 		0,
 	]:
 		_u32(o, v)
-	var strl := _list(o, "strl")
+	var strl: int = _list(o, "strl")
 	_cc(o, "strh")
 	_u32(o, 56)
 	_cc(o, "vids")
 	_cc(o, "MJPG")
-	for v in [0, 0, 0, 1, fps, 0, frames.size(), largest, 0xffffffff, 0]:
+	for v: int in [0, 0, 0, 1, fps, 0, frames.size(), largest, 0xffffffff, 0]:
 		_u32(o, v)
-	for v in [0, 0, size.x, size.y]:
+	for v: int in [0, 0, size.x, size.y]:
 		_u16(o, v)
 	_cc(o, "strf")
 	_u32(o, 40)
@@ -47,13 +47,13 @@ static func encode(frames: Array[PackedByteArray], fps: int, size: Vector2i) -> 
 	_u16(o, 1)
 	_u16(o, 24)
 	_cc(o, "MJPG")
-	for v in [size.x * size.y * 3, 0, 0, 0, 0]:
+	for v: int in [size.x * size.y * 3, 0, 0, 0, 0]:
 		_u32(o, v)
 	_end(o, strl)
 	_end(o, hdrl)
-	var movi := _list(o, "movi")
+	var movi: int = _list(o, "movi")
 	var index: Array = []
-	for f in frames:
+	for f: PackedByteArray in frames:
 		# idx1 offsets are relative to the "movi" fourcc.
 		index.append([o.size() - movi - 4, f.size()])
 		_cc(o, "00dc")
@@ -75,7 +75,7 @@ static func encode(frames: Array[PackedByteArray], fps: int, size: Vector2i) -> 
 
 static func _list(o: PackedByteArray, kind: String) -> int:
 	_cc(o, "LIST")
-	var at := o.size()
+	var at: int = o.size()
 	_u32(o, 0)
 	_cc(o, kind)
 	return at
@@ -95,10 +95,10 @@ static func _u16(o: PackedByteArray, v: int) -> void:
 
 
 static func _u32(o: PackedByteArray, v: int) -> void:
-	for shift in [0, 8, 16, 24]:
+	for shift: int in [0, 8, 16, 24]:
 		o.append((v >> shift) & 0xff)
 
 
 static func _patch(o: PackedByteArray, at: int, v: int) -> void:
-	for i in 4:
+	for i: int in 4:
 		o[at + i] = (v >> (i * 8)) & 0xff

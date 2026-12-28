@@ -14,18 +14,20 @@ var debugger: McpDebugger
 
 ## Scenes the agent opened in a tab (path -> the scene that was current before), so they can be
 ## closed again after saving (godot_editor save/save_all close: true).
-var opened_by_agent := {}
+var opened_by_agent: Dictionary = {}
 
 ## res:// files the server backed up for the request that is running (editor/files.gd backed_up).
-var saves_backed_up := PackedStringArray()
+var saves_backed_up: PackedStringArray = PackedStringArray()
 
 ## Set while a batch runs: every action merges into one undo step with this name.
-var _batch_name := ""
+var _batch_name: String = ""
 ## History id -> its version before the batch first changed it. A batch over several scenes has
 ## an undo step in each scene's history; a failed batch undoes all of them.
-var _batch_versions := {}
-var _batch_count := 0
+var _batch_versions: Dictionary = {}
+var _batch_count: int = 0
 var _action_object: Object = null
+## The request that opened a tab for an agent, so commit() knows that this very edit opened it.
+var _tab_request: Dictionary = {}
 
 
 ## Error result. Handlers return this; the message goes to the agent verbatim.
@@ -37,7 +39,7 @@ func is_err(result: Variant) -> bool:
 	return typeof(result) == TYPE_DICTIONARY and result.has("_error")
 
 
-## Reloads the object's script if it changed on disk, so `prop` is looked up on the current one.
+## Refuses while the object's script has errors or unsaved changes, or changed since it was loaded.
 ## A node's engine properties do not come from its script, so a broken or unsaved script does not
 ## block them. A resource is saved whole, so any edit to it needs a working script.
 func check_script(obj: Object, prop: String = "") -> Dictionary:
@@ -65,7 +67,7 @@ func _is_engine_property(obj: Object, prop: String, script: Script) -> bool:
 ## in reverse order (later edits are undone first). So an edit whose undo needs several ordered
 ## steps must register them as one undo call (see editor/node.gd _attach).
 func begin(what: String, context: Object = null) -> EditorUndoRedoManager:
-	var ur := _undo_redo()
+	var ur: EditorUndoRedoManager = _undo_redo()
 	_action_object = context
 	if not _batch_name.is_empty():
 		ur.create_action("MCP: " + _batch_name, UndoRedo.MERGE_ALL, context, true)
@@ -83,22 +85,26 @@ func begin(what: String, context: Object = null) -> EditorUndoRedoManager:
 ## false: the edit is already applied (its do operations run again on redo).
 ## `saves`: the action writes `file` itself, so it leaves nothing unsaved.
 func commit(file: String = "", execute: bool = true, saves: bool = false) -> void:
-	var ur := _undo_redo()
+	var ur: EditorUndoRedoManager = _undo_redo()
 	if not _batch_name.is_empty():
 		_batch_count += 1
 		# Actions without a context object (project settings, audio buses) go to the global history.
-		var id := (
+		var id: int = (
 			ur.get_object_history_id(_action_object)
 			if _action_object != null
 			else EditorUndoRedoManager.GLOBAL_HISTORY
 		)
 		if not _batch_versions.has(id):
 			_batch_versions[id] = ur.get_history_undo_redo(id).get_version()
-	if execute and file.get_extension() in ["tres", "res"] and not saves_backed_up.has(file):
+	var resource: bool = file.get_extension().to_lower() in ["tres", "res"]
+	if execute and resource and not saves_backed_up.has(file):
 		server.methods["resource.track_edit"].call({"path": file, "saves": saves})
 	ur.commit_action(execute)
 	if session != null:
 		session.count_edit(file if not file.is_empty() else current_scene_path())
+	if not _tab_request.is_empty() and is_same(_tab_request, server._in_flight):
+		server.send_event("tab_opened", {"scene": current_scene_path()}, _tab_request.peer)
+		_tab_request = {}
 
 
 ## Call before the editor saves the scenes `paths`. Returns {}, or an error naming one that changed
@@ -118,7 +124,7 @@ func check_saves(paths: Array) -> Dictionary:
 	)
 	if missing.is_empty():
 		return {}
-	var message := (
+	var message: String = (
 		"Back up %s before this edit saves them; the godot-mcp server does that and retries by itself."
 		% JSON.stringify(missing)
 	)
@@ -133,9 +139,9 @@ func run_batch(ops: Array, name: String) -> Variant:
 	_batch_count = 0
 	var results: Array = []
 	var failure: Dictionary = {}
-	for i in ops.size():
+	for i: int in ops.size():
 		var op: Dictionary = ops[i]
-		var method := str(op.get("method", ""))
+		var method: String = str(op.get("method", ""))
 		if not server.methods.has(method):
 			failure = err("ops[%d]: unknown method %s." % [i, method])
 			break
@@ -145,19 +151,24 @@ func run_batch(ops: Array, name: String) -> Variant:
 			failure._error = "ops[%d] failed: %s" % [i, result._error]
 			break
 		results.append(result)
-	var committed := _batch_count
-	var versions := _batch_versions
+	var committed: int = _batch_count
+	var versions: Dictionary = _batch_versions
 	_batch_name = ""
 	if failure.is_empty():
 		return {"ops": results.size(), "results": results}
 	# Latest history first; inside one, undo until it is back where the batch found it (an op that
 	# took over 800 ms starts a new, unmerged action).
-	var ids := versions.keys()
+	var ids: Array = versions.keys()
 	ids.reverse()
 	for id: int in ids:
-		var history := _undo_redo().get_history_undo_redo(id)
+		var history: UndoRedo = _undo_redo().get_history_undo_redo(id)
 		while history.get_version() > int(versions[id]) and history.undo():
 			pass
+		# Redo would bring the undone ops back. A new action discards them; undone itself, it leaves
+		# the scene as unchanged as before the batch.
+		history.create_action("MCP: undone batch")
+		history.commit_action()
+		history.undo()
 	failure._error += (
 		" Earlier ops were undone; nothing was applied."
 		if committed > 0
@@ -168,7 +179,7 @@ func run_batch(ops: Array, name: String) -> Variant:
 
 ## res:// path of the scene being edited, or "".
 func current_scene_path() -> String:
-	var root := EditorInterface.get_edited_scene_root()
+	var root: Node = EditorInterface.get_edited_scene_root()
 	return root.scene_file_path if root != null else ""
 
 
@@ -177,7 +188,7 @@ func current_scene_path() -> String:
 func open_scene_paths() -> PackedStringArray:
 	if not EditorInterface.has_method("get_open_scene_roots"):
 		return EditorInterface.get_open_scenes()
-	var out := PackedStringArray()
+	var out: PackedStringArray = PackedStringArray()
 	for root: Node in EditorInterface.call("get_open_scene_roots"):
 		if root != null:
 			out.append(root.scene_file_path)
@@ -188,10 +199,10 @@ func open_scene_paths() -> PackedStringArray:
 ## did not: before Godot 4.7 it ignores a reload while it still switches tabs, also for another one.
 func reload_tab(path: String) -> bool:
 	var closed: Array[String] = []
-	var collect := func(scene: String) -> void: closed.append(scene)
+	var collect: Callable = func(scene: String) -> void: closed.append(scene)
 	# A reload closes the tab and opens it again.
 	plugin.scene_closed.connect(collect)
-	for i in 30:
+	for i: int in 30:
 		EditorInterface.reload_scene_from_path(path)
 		if closed.has(path):
 			break
@@ -204,31 +215,35 @@ func reload_tab(path: String) -> bool:
 ## Returns the root Node, or an error Dictionary.
 func scene_root(path: String = "") -> Variant:
 	if path.is_empty():
-		var current := EditorInterface.get_edited_scene_root()
+		var current: Node = EditorInterface.get_edited_scene_root()
 		if current == null:
 			return err(
 				'No scene is open in the editor; pass scene: "res://….tscn" or open one with godot_editor.'
 			)
 		return current
 	path = normalize_path(path)
-	var current := EditorInterface.get_edited_scene_root()
+	var current: Node = EditorInterface.get_edited_scene_root()
 	if current != null and current.scene_file_path == path:
 		return current
 	if not ResourceLoader.exists(path):
 		return err("Scene %s does not exist." % path)
-	if not open_scene_paths().has(path):
+	var opens: bool = not open_scene_paths().has(path)
+	if opens:
 		opened_by_agent[path] = current.scene_file_path if current != null else ""
 	EditorInterface.open_scene_from_path(path)
 	current = EditorInterface.get_edited_scene_root()
 	if current == null or current.scene_file_path != path:
 		return err("Could not open %s in the editor; check it loads without errors." % path)
+	# Closing a tab needs Godot 4.5+.
+	if opens and EditorInterface.has_method("close_scene"):
+		_tab_request = server._in_flight
 	return current
 
 
 ## Accepts res://, uid:// or project-relative paths.
 func normalize_path(path: String) -> String:
 	if path.begins_with("uid://"):
-		var id := ResourceUID.text_to_id(path)
+		var id: int = ResourceUID.text_to_id(path)
 		if ResourceUID.has_id(id):
 			return ResourceUID.get_id_path(id)
 		return path
@@ -241,10 +256,10 @@ func normalize_path(path: String) -> String:
 func node(root: Node, path: String) -> Variant:
 	if path.is_empty() or path == "." or path == root.name:
 		return root
-	var found := root.get_node_or_null(NodePath(path))
+	var found: Node = root.get_node_or_null(NodePath(path))
 	if found != null:
 		return found
-	var hint := _closest_path(root, path)
+	var hint: String = _closest_path(root, path)
 	if hint.is_empty():
 		return err('Node "%s" not found in %s.' % [path, root.scene_file_path])
 	return err('Node "%s" not found. Did you mean "%s"?' % [path, hint])
@@ -263,7 +278,7 @@ func target(p: Dictionary) -> Array:
 
 ## The node of p.scene and p.node, or an error.
 func target_node(p: Dictionary) -> Variant:
-	var t := target(p)
+	var t: Array = target(p)
 	return t[0] if is_err(t[0]) else t[1]
 
 
@@ -281,7 +296,7 @@ func vec2i(raw: Variant) -> Variant:
 
 ## File a resource is saved in: its own file, or the open scene for an embedded one.
 func file_of(res: Resource) -> String:
-	var path := res.resource_path
+	var path: String = res.resource_path
 	if path.is_empty() or path.contains("::"):
 		return current_scene_path()
 	return path
@@ -310,7 +325,7 @@ func parse(raw: Variant, hint_type: int = TYPE_NIL) -> Dictionary:
 ## Waits for the next drawn frame. In low-processor mode (an idle editor, or a game that enables
 ## it) Godot draws only when something changed, so a plain wait on frame_post_draw can hang.
 func drawn_frame() -> void:
-	var low := OS.low_processor_usage_mode
+	var low: bool = OS.low_processor_usage_mode
 	OS.low_processor_usage_mode = false
 	await RenderingServer.frame_post_draw
 	OS.low_processor_usage_mode = low
@@ -321,15 +336,15 @@ func _undo_redo() -> EditorUndoRedoManager:
 
 
 func _closest_path(root: Node, wanted: String) -> String:
-	var tail := wanted.get_file() if wanted.contains("/") else wanted
-	var best := ""
-	var best_score := 0.0
+	var tail: String = wanted.get_file() if wanted.contains("/") else wanted
+	var best: String = ""
+	var best_score: float = 0.0
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
-		for c in n.get_children():
+		for c: Node in n.get_children():
 			stack.append(c)
-		var score := String(n.name).similarity(tail)
+		var score: float = String(n.name).similarity(tail)
 		if score > best_score:
 			best_score = score
 			best = rel(root, n)

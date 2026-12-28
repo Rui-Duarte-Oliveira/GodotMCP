@@ -13,21 +13,21 @@ func methods() -> Dictionary:
 
 
 func functions(p: Dictionary) -> Variant:
-	var session_id := int(p.get("session", -1))
+	var session_id: int = int(p.get("session", -1))
 	var ids: Array[int] = ctx.debugger.active_sessions()
 	if session_id < 0 and not ids.is_empty():
 		session_id = ids[-1]
 	if not ids.has(session_id):
 		return ctx.err("No game started from the editor is running in that debugger session.")
-	var debuggers := EditorInterface.get_base_control().find_children(
+	var debuggers: Array[Node] = EditorInterface.get_base_control().find_children(
 		"*", "ScriptEditorDebugger", true, false
 	)
 	if session_id >= debuggers.size():
 		return ctx.err("The editor's debugger for session %d was not found." % session_id)
 	var debugger: Node = debuggers[session_id]
-	var wanted := clampi(int(p.get("frames", 120)), 1, 5000)
-	var state := {"frames": 0, "names": {}, "stats": {}}
-	var on_data := func(message: String, data: Array) -> void:
+	var wanted: int = clampi(int(p.get("frames", 120)), 1, 5000)
+	var state: Dictionary = {"frames": 0, "names": {}, "stats": {}}
+	var on_data: Callable = func(message: String, data: Array) -> void:
 		if message == "servers:function_signature" and data.size() >= 2:
 			state.names[int(data[1])] = str(data[0])
 		elif message == "servers:profile_frame" and data.size() > 0 and state.frames < wanted:
@@ -36,8 +36,8 @@ func functions(p: Dictionary) -> Variant:
 	debugger.connect("debug_data", on_data)
 	var session: EditorDebuggerSession = ctx.debugger.get_session(session_id)
 	session.toggle_profiler("servers", true, [[128, false]])
-	var deadline := Time.get_ticks_msec() + 10000 + wanted * 100
-	var tree := Engine.get_main_loop() as SceneTree
+	var deadline: int = Time.get_ticks_msec() + 10000 + wanted * 100
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
 	while state.frames < wanted and Time.get_ticks_msec() < deadline and session.is_active():
 		await tree.process_frame
 	if session.is_active():
@@ -48,11 +48,11 @@ func functions(p: Dictionary) -> Variant:
 	var rows: Array = []
 	for sig: int in state.stats:
 		var s: Dictionary = state.stats[sig]
-		var signature := str(state.names.get(sig, "#%d" % sig))
+		var signature: String = str(state.names.get(sig, "#%d" % sig))
 		# Leave out the MCP runtime helper and exec snippets: they are the measurement, not the game.
 		if signature.begins_with("res://addons/godot_mcp/") or signature.begins_with("gdscript://"):
 			continue
-		var row := {
+		var row: Dictionary = {
 			"function": _pretty(signature),
 			"calls": s.calls,
 			"self_ms": snappedf(s.self * 1000.0, 0.001),
@@ -66,20 +66,20 @@ func functions(p: Dictionary) -> Variant:
 ## Layout of a "servers:profile_frame" array: frame, 5 times, server count, (name, n, n values)...,
 ## then 5 values per script function: signature id, calls, self, total, internal seconds.
 func _add_frame(stats: Dictionary, frame: Array) -> void:
-	var i := 6
+	var i: int = 6
 	if frame.size() <= i:
 		return
-	var servers := int(frame[i])
+	var servers: int = int(frame[i])
 	i += 1
-	for _s in servers:
+	for _s: int in servers:
 		i += 2 + int(frame[i + 1])
 	if i >= frame.size():
 		return
-	var values := int(frame[i])
+	var values: int = int(frame[i])
 	i += 1
-	var end := mini(i + values, frame.size())
+	var end: int = mini(i + values, frame.size())
 	while i + 4 < end:
-		var sig := int(frame[i])
+		var sig: int = int(frame[i])
 		var s: Dictionary = stats.get(sig, {"calls": 0, "self": 0.0, "total": 0.0})
 		s.calls += int(frame[i + 1])
 		s.self += float(frame[i + 2])
@@ -90,5 +90,5 @@ func _add_frame(stats: Dictionary, frame: Array) -> void:
 
 ## "res://main.gd::12::_process" -> "res://main.gd:12 _process"
 func _pretty(signature: String) -> String:
-	var parts := signature.split("::")
+	var parts: PackedStringArray = signature.split("::")
 	return "%s:%s %s" % [parts[0], parts[1], parts[2]] if parts.size() == 3 else signature

@@ -88,8 +88,8 @@ func _parse_method_key(raw: Variant) -> Variant:
 
 func _parse_bezier_key(raw: Variant) -> Variant:
 	var spec: Dictionary = raw if typeof(raw) == TYPE_DICTIONARY else {"value": raw}
-	var handles := []
-	for h in ["in", "out"]:
+	var handles: Array = []
+	for h: String in ["in", "out"]:
 		var parsed: Dictionary = ctx.parse(
 			spec.get(h, "Vector2(%s, 0)" % ("-0.25" if h == "in" else "0.25")), TYPE_VECTOR2
 		)
@@ -122,11 +122,11 @@ func _parse_plain_key(t: Dictionary, i: int, raw: Variant) -> Variant:
 	# Value track: use the animated property's current type.
 	var player: AnimationPlayer = t.player
 	var base: Node = player.get_node_or_null(player.root_node)
-	var path := anim.track_get_path(i)
+	var path: NodePath = anim.track_get_path(i)
 	var n: Node = (
 		base.get_node_or_null(NodePath(str(path).get_slice(":", 0))) if base != null else null
 	)
-	var prop := str(path.get_concatenated_subnames())
+	var prop: String = str(path.get_concatenated_subnames())
 	if n != null and not prop.is_empty():
 		var current: Variant = n.get_indexed(NodePath(prop))
 		if not prop.contains(":"):

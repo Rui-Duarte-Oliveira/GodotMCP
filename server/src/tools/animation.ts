@@ -46,6 +46,17 @@ export default defineTool({
       ...anim,
       ...props,
     }),
+    add_library: edit(
+      "Add an existing AnimationLibrary file to the player; the scene keeps a reference to the file.",
+      "add_library",
+      {
+        scene,
+        node,
+        name: z.string().describe('library name on the player ("" is the default library)'),
+        path: z.string().describe("res:// AnimationLibrary"),
+      },
+      { node: "Anim", name: "moves", path: "res://anims/moves.tres" },
+    ),
     remove: edit("Remove an animation from its library.", "remove", anim),
     set: edit("Set animation length, loop mode or step.", "set", { ...anim, ...props }),
     add_track: edit(

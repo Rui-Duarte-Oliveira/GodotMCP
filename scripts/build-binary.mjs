@@ -72,7 +72,18 @@ const koffiNative = join(
   `${process.platform}_${process.arch}`,
   "koffi.node",
 );
-const files = [...filesUnder(join(root, "addons", "godot_mcp")), ...filesUnder(join(root, "docs-data"))]
+const pluginFiles = [
+  "docs/agent-skill/SKILL.md",
+  "docs/agent-skill/gotchas.md",
+  "docs/logo.png",
+  "LICENSE",
+  "THIRD_PARTY_NOTICES.md",
+];
+const files = [
+  ...filesUnder(join(root, "addons", "godot_mcp")),
+  ...filesUnder(join(root, "docs-data")),
+  ...pluginFiles.map((path) => ({ path, data: readFileSync(join(root, path)) })),
+]
   .sort((a, b) => a.path.localeCompare(b.path))
   .concat({ path: "koffi/koffi.node", data: readFileSync(koffiNative) });
 const payload = packPayload(files);
@@ -118,6 +129,9 @@ renameSync(fresh, program);
 step(`program: ${program} (${mb(readFileSync(program).length)})`);
 
 const packages = writeNotices(metafile, join(build, "THIRD_PARTY_NOTICES.md"));
+// The standalone installer also carries the notices, before the final bundle is available.
+const notices = (folder) => readFileSync(join(folder, "THIRD_PARTY_NOTICES.md"), "utf8").replaceAll("\r\n", "\n");
+if (notices(build) !== notices(root)) throw new Error("Run node scripts/notices.mjs before building the plugin.");
 step(`notices: ${packages} npm packages`);
 
 // The archive holds exactly what users get: the program, its install guide, LICENSE, the notices
@@ -129,7 +143,7 @@ if (!WINDOWS) chmodSync(join(stage, programName), 0o755);
 copyFileSync(join(root, "docs", "archive", "INSTALL.md"), join(stage, "INSTALL.md"));
 copyFileSync(join(root, "LICENSE"), join(stage, "LICENSE"));
 copyFileSync(join(build, "THIRD_PARTY_NOTICES.md"), join(stage, "THIRD_PARTY_NOTICES.md"));
-// docs/install.md has users copy these into their projects; the program carries no docs folder.
+// The standalone skill is also available for clients without plugin support.
 mkdirSync(join(stage, "agent-skill"));
 for (const name of ["SKILL.md", "gotchas.md", "AGENTS-snippet.md"])
   copyFileSync(join(root, "docs", "agent-skill", name), join(stage, "agent-skill", name));

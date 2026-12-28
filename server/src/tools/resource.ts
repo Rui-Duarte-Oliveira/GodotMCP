@@ -3,7 +3,7 @@ import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { capturePath, finishCapture } from "../project/storage.ts";
 import { z } from "zod";
-import { editorEdit, saveFiles } from "../editor/saving.ts";
+import { asOnDisk, editorEdit, saveFiles } from "../editor/saving.ts";
 import { resourceScript } from "../content/scaffold.ts";
 import { fail } from "../errors.ts";
 import { parseGodotJson } from "../godot-text.ts";
@@ -33,7 +33,7 @@ export async function editorSave(
   params: Record<string, unknown>,
 ): Promise<unknown> {
   const files = paths.map((p) => ctx.project.normalize(p));
-  return ctx.files.viaEditor(files, () => ctx.editor.call(method, params));
+  return ctx.files.viaEditor(files, () => ctx.editor.call(method, asOnDisk(ctx, params)));
 }
 
 const HEADLESS = "addons/godot_mcp/core/headless.gd";
@@ -171,7 +171,7 @@ export default defineTool({
       edits: true,
       run: async (args, ctx) => {
         const file = ctx.project.normalize(args.path);
-        if (!file.endsWith(".gd"))
+        if (!/\.gd$/i.test(file))
           fail(`Scaffold writes a .gd script; use a path like res://data/${args.name.toLowerCase()}.gd.`);
         if (existsSync(ctx.project.abs(file))) fail(`${file} already exists; edit it with godot_script.`);
         await ctx.files.write(file, resourceScript(args.name, args.type ?? "Resource", args.fields, args.text));

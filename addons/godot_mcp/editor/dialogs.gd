@@ -14,17 +14,17 @@ func methods() -> Dictionary:
 func dialog(p: Dictionary) -> Variant:
 	if not p.has("button"):
 		return {"dialogs": McpDialogs.list()}
-	var shown := McpDialogs.visible().filter(
+	var shown: Array = McpDialogs.visible().filter(
 		func(w: Window) -> bool: return not p.has("title") or p.title == w.title
 	)
 	if shown.size() != 1:
 		return ctx.err("Select one open dialog by its exact title; list dialogs first.")
 	var window: Window = shown[0]
-	var button := str(p.button)
+	var button: String = str(p.button)
 	var b: Button = McpDialogs.buttons(window).get(button)
 	if not b or not b.is_visible_in_tree() or b.disabled:
 		return ctx.err("This button is not available; answer the dialog in Godot.")
-	var discard := bool(p.get("discard", false))
+	var discard: bool = bool(p.get("discard", false))
 	if not discard and button == "discard":
 		return ctx.err("This drops unsaved edits; pass discard: true to proceed.")
 	if not discard and button == "resave":
@@ -47,8 +47,8 @@ func dialog(p: Dictionary) -> Variant:
 		# Godot resaves the current root to each listed path. Never let it write
 		# one tab's contents into another, even for an explicit discard.
 		var files: Array = []
-		var current := ctx.current_scene_path()
-		var description := McpDialogs.describe(window)
+		var current: String = ctx.current_scene_path()
+		var description: Dictionary = McpDialogs.describe(window)
 		if description.get("truncated", false):
 			return ctx.err("Too many files to check; save each scene explicitly.")
 		var items: Array = description.get("items", [])
@@ -58,20 +58,20 @@ func dialog(p: Dictionary) -> Variant:
 			if item == "project.godot":
 				files.append("res://project.godot")
 			elif item == current.get_file() and ctx.open_scene_paths().count(current) == 1:
-				for path in ctx.open_scene_paths():
+				for path: String in ctx.open_scene_paths():
 					if path != current and path.get_file() == item:
 						return ctx.err("Multiple scenes share this name; save each one explicitly.")
 				files.append(current)
 			else:
 				return ctx.err("A different tab would be overwritten; save each scene explicitly.")
 		if files.has(current):
-			var conflict := ctx.check_scene_save([current], {"overwrite": true})
+			var conflict: Dictionary = ctx.check_scene_save([current], {"overwrite": true})
 			if ctx.is_err(conflict):
 				return conflict
-		var check := ctx.check_saves(files)
+		var check: Dictionary = ctx.check_saves(files)
 		if ctx.is_err(check):
 			return check
-	var tree := ctx.plugin.get_tree()
+	var tree: SceneTree = ctx.plugin.get_tree()
 	b.pressed.emit()
 	await tree.process_frame
 	if not is_instance_valid(ctx.plugin) or not ctx.plugin.is_inside_tree():

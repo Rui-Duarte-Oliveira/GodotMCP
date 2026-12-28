@@ -21,11 +21,11 @@ const SKIP := [
 ## Non-default stored properties of `obj` as wire values. Built-in sub-resources are expanded to
 ## {"class": …, …} up to `depth` levels; saved resources stay preload("res://…").
 static func compact(obj: Object, depth: int = 1) -> Dictionary:
-	var out := {}
+	var out: Dictionary = {}
 	if obj == null:
 		return out
-	var cls := obj.get_class()
-	for info in obj.get_property_list():
+	var cls: String = obj.get_class()
+	for info: Dictionary in obj.get_property_list():
 		var name: String = info.name
 		if (
 			not (int(info.usage) & PROPERTY_USAGE_STORAGE)
@@ -51,7 +51,7 @@ static func describe(value: Variant, depth: int = 1) -> Variant:
 	if value is Resource and depth > 0:
 		var res: Resource = value
 		if res.resource_path.is_empty() or res.resource_path.contains("::"):
-			var d := {"class": res.get_class()}
+			var d: Dictionary = {"class": res.get_class()}
 			d.merge(compact(res, depth - 1))
 			return d
 	if typeof(value) == TYPE_FLOAT:
@@ -63,7 +63,7 @@ static func describe(value: Variant, depth: int = 1) -> Variant:
 static func tidy(v: float) -> Variant:
 	if v == 0.0 or is_nan(v) or is_inf(v):
 		return Value.to_json(v)
-	var decimals := clampi(6 - int(floor(log(absf(v)) / log(10.0))), 0, 15)
+	var decimals: int = clampi(6 - int(floor(log(absf(v)) / log(10.0))), 0, 15)
 	return String.num(v, decimals).to_float()
 
 
@@ -85,18 +85,18 @@ static func apply(
 	if ctx.is_err(steps):
 		return steps
 	var saves: Array = []
-	for s in steps:
+	for s: Array in steps:
 		if s[0] is Resource and is_file(s[0]) and not saves.has(s[0]):
 			saves.append(s[0])
 	if container != null and is_file(container) and not saves.has(container):
 		saves.append(container)
 	var paths: Array = saves.map(func(r: Resource) -> String: return r.resource_path)
-	var refused := ctx.check_saves(paths)
+	var refused: Dictionary = ctx.check_saves(paths)
 	if not refused.is_empty():
 		return refused
-	var ur := begin(ctx, "%s set %s" % [label, ", ".join(values.keys())], history)
+	var ur: EditorUndoRedoManager = begin(ctx, "%s set %s" % [label, ", ".join(values.keys())], history)
 	var undo: Array = []
-	for s in steps:
+	for s: Array in steps:
 		ur.add_do_property(s[0], s[1], s[2])
 		undo.append([s[0], "set", [s[1], s[3]]])
 		if s[2] is Resource:
@@ -108,7 +108,7 @@ static func apply(
 		ur.add_do_method(runner(), "run", save_calls)
 	ur.add_undo_method(runner(), "run", undo + save_calls)
 	ctx.commit(file)
-	var out := {
+	var out: Dictionary = {
 		"changed": values.keys().map(func(key: Variant) -> String: return "%s:%s" % [label, key]),
 	}
 	if not saves.is_empty():
@@ -123,7 +123,7 @@ static func assign(ctx: McpContext, target: Object, values: Dictionary, label: S
 	var steps: Variant = plan(ctx, target, values, label)
 	if ctx.is_err(steps):
 		return steps
-	for s in steps:
+	for s: Array in steps:
 		s[0].set(s[1], s[2])
 	return null
 
@@ -134,18 +134,18 @@ static func plan(ctx: McpContext, target: Object, values: Dictionary, label: Str
 	if values.is_empty():
 		return ctx.err('Pass values: {"property": value, "sub_resource:property": value}.')
 	var steps: Array = []
-	var created := {}  # "id:prop" -> new object assigned in this call
-	for key in values:
-		var path := str(key).split(":")
+	var created: Dictionary = {}  # "id:prop" -> new object assigned in this call
+	for key: String in values:
+		var path: PackedStringArray = str(key).split(":")
 		var obj: Object = target
-		for i in path.size() - 1:
-			var outer := ctx.check_script(obj, path[i])
+		for i: int in path.size() - 1:
+			var outer: Dictionary = ctx.check_script(obj, path[i])
 			if ctx.is_err(outer):
 				return outer
-			var hop := "%d:%s" % [obj.get_instance_id(), path[i]]
+			var hop: String = "%d:%s" % [obj.get_instance_id(), path[i]]
 			var next: Variant = created.get(hop, obj.get(path[i]) if path[i] in obj else null)
 			if typeof(next) != TYPE_OBJECT or next == null:
-				var at := ":".join(path.slice(0, i + 1))
+				var at: String = ":".join(path.slice(0, i + 1))
 				return ctx.err(
 					(
 						'%s has no resource at "%s"; set it first, e.g. {"%s": "ClassName"}.'
@@ -153,8 +153,8 @@ static func plan(ctx: McpContext, target: Object, values: Dictionary, label: Str
 					)
 				)
 			obj = next
-		var prop := path[path.size() - 1]
-		var checked := ctx.check_script(obj, prop)
+		var prop: String = path[path.size() - 1]
+		var checked: Dictionary = ctx.check_script(obj, prop)
 		if ctx.is_err(checked):
 			return checked
 		if not prop in obj:
@@ -164,10 +164,10 @@ static func plan(ctx: McpContext, target: Object, values: Dictionary, label: Str
 					% [obj.get_class(), prop]
 				)
 			)
-		var parsed := _parse(ctx, obj, prop, values[key])
+		var parsed: Dictionary = _parse(ctx, obj, prop, values[key])
 		if parsed.has("_error"):
 			return ctx.err("%s: %s" % [key, parsed._error])
-		var rejected := Common.check_export(ctx, obj, prop, parsed.value)
+		var rejected: Dictionary = Common.check_export(ctx, obj, prop, parsed.value)
 		if not rejected.is_empty():
 			return rejected
 		if parsed.get("new", false):
@@ -203,14 +203,14 @@ static func add_node(
 			"Unknown node type %s; use a Godot node class name like MeshInstance3D." % cls
 		)
 	var n: Node = ClassDB.instantiate(cls)
-	var wanted := str(p.get("name", ""))
+	var wanted: String = str(p.get("name", ""))
 	n.name = wanted if not wanted.is_empty() else cls
 	if setup.is_valid():
 		var failed: Variant = setup.call(n)
 		if ctx.is_err(failed):
 			n.free()
 			return failed
-	var ur := ctx.begin("add %s" % n.name, root)
+	var ur: EditorUndoRedoManager = ctx.begin("add %s" % n.name, root)
 	ur.add_do_method(parent, "add_child", n, true)
 	ur.add_do_reference(n)
 	var stack: Array[Node] = [n]
@@ -226,14 +226,14 @@ static func add_node(
 ## Runs [[object, method, args], …] in order. Undo/redo target for steps whose order matters:
 ## inside a batch Godot runs an action's undo operations last-first.
 static func run(calls: Array) -> void:
-	for c in calls:
+	for c: Array in calls:
 		(c[0] as Object).callv(c[1], c[2])
 
 
 ## ctx.begin() that keeps every operation in the context's history, so run() and ResourceSaver
 ## calls (objects with no history of their own) are not dropped as a history mismatch.
 static func begin(ctx: McpContext, what: String, context: Object) -> EditorUndoRedoManager:
-	var ur := ctx.begin(what, context)
+	var ur: EditorUndoRedoManager = ctx.begin(what, context)
 	if context != null:
 		ur.force_fixed_history()
 	return ur
@@ -251,15 +251,15 @@ static func _class_has_property(cls: String, name: String) -> bool:
 
 
 static func _parse(ctx: McpContext, obj: Object, prop: String, raw: Variant) -> Dictionary:
-	var info := Value.property_info(obj, prop)
+	var info: Dictionary = Value.property_info(obj, prop)
 	if not info.is_empty() and int(info.type) == TYPE_OBJECT and typeof(raw) == TYPE_STRING:
-		var cls := str(raw)
+		var cls: String = str(raw)
 		if ClassDB.class_exists(cls) and ClassDB.can_instantiate(cls):
 			# Godot 4.8 lists the concrete mesh and shape choices before the base class. "-Class"
 			# only hides a choice from the inspector.
-			var bases := str(info.hint_string).split(",", false)
-			var allowed := bases.is_empty()
-			for base in bases:
+			var bases: PackedStringArray = str(info.hint_string).split(",", false)
+			var allowed: bool = bases.is_empty()
+			for base: String in bases:
 				if base.begins_with("-"):
 					continue
 				if not ClassDB.class_exists(base) or ClassDB.is_parent_class(cls, base):

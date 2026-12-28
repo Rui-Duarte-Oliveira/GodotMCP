@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Ctx } from "../context.ts";
+import { callScope, type Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { freePort, spawnTracked, stopChild } from "../procs.ts";
 import { LspClient, type LspDiagnostic } from "./client.ts";
@@ -14,17 +14,19 @@ export interface LspState {
   /** "editor" when the developer's (or our) open editor serves it, "worker" for our headless one. */
   source?: "editor" | "worker";
   starting?: Promise<LspClient>;
-  /** Text last sent to the server per absolute path, so changed files are re-sent. */
-  sent: Map<string, string>;
+  /** The script checks at work. */
+  checks: Set<{ name: string; since: number }>;
   /** What the worker indexed at startup: project.godot's mtime and the class_name set. */
   workerBasis?: string;
 }
 
 const WORKER_START_MS = 180000;
+/** Scripts sent together. Godot answers once per frame, and an editor without focus draws only ten per second. */
+const GROUP = 32;
 
 function state(ctx: Ctx): LspState {
   if (ctx.areas.lsp) return ctx.areas.lsp;
-  const state: LspState = { sent: new Map() };
+  const state: LspState = { checks: new Set() };
   ctx.areas.lsp = state;
   ctx.cleanups.push(async () => {
     state.client?.close();
@@ -39,24 +41,52 @@ function state(ctx: Ctx): LspState {
  */
 export async function languageServer(ctx: Ctx): Promise<LspClient> {
   const s = state(ctx);
+  // Calls that arrive together must not each replace the worker.
+  while (s.starting) await s.starting;
   // A headless worker never sees new autoloads or class_names; start a fresh one when they change.
-  if (s.client && !s.client.closed && s.source === "worker" && s.workerBasis !== workerBasis(ctx)) {
-    s.client.close();
-    if (s.worker) await stopChild(s.worker);
-    s.worker = undefined;
-  }
-  if (s.client && !s.client.closed) return s.client;
-  s.starting ??= open(ctx, s).finally(() => (s.starting = undefined));
+  const stale = s.source === "worker" && s.workerBasis !== workerBasis(ctx);
+  if (s.client && !s.client.closed && !stale) return s.client;
+  s.starting = open(ctx, s, stale).finally(() => (s.starting = undefined));
   return s.starting;
+}
+
+/**
+ * Runs a script check. While it uses the editor's language server, godot_status shows it and
+ * stopEditor refuses. A cancelled one no longer counts: nobody waits for its answer.
+ */
+export async function checking<T>(ctx: Ctx, run: () => Promise<T>): Promise<T> {
+  const { checks } = state(ctx);
+  const scope = callScope.getStore();
+  const check = { name: scope?.name ?? "a script check", since: Date.now() };
+  const remove = () => checks.delete(check);
+  checks.add(check);
+  scope?.signal.addEventListener("abort", remove, { once: true });
+  try {
+    return await run();
+  } finally {
+    scope?.signal.removeEventListener("abort", remove);
+    remove();
+  }
+}
+
+/** The running checks of this server that use the editor's language server. */
+export function editorChecks(ctx: Ctx): string[] {
+  const s = ctx.areas.lsp;
+  if (s?.source !== "editor" || !s.client || s.client.closed) return [];
+  return [...s.checks].map(({ name, since }) => `${name} for ${Math.round((Date.now() - since) / 1000)} s`);
 }
 
 export function lspSource(ctx: Ctx): string | undefined {
   return ctx.areas.lsp?.source;
 }
 
-async function open(ctx: Ctx, s: LspState): Promise<LspClient> {
+async function open(ctx: Ctx, s: LspState, stale: boolean): Promise<LspClient> {
   const root = ctx.project.root;
-  s.sent.clear();
+  if (stale) {
+    s.client?.close();
+    if (s.worker) await stopChild(s.worker);
+    s.worker = undefined;
+  }
   if (ctx.editor.connected || ctx.editor.readInfo()) {
     try {
       await ctx.editor.connect();
@@ -103,7 +133,7 @@ async function open(ctx: Ctx, s: LspState): Promise<LspClient> {
 function ready(ctx: Ctx, s: LspState, client: LspClient, source: "editor" | "worker"): LspClient {
   for (const abs of projectFiles(ctx.project.root, [".gd"])) {
     try {
-      s.sent.set(abs, readFileSync(abs, "utf8"));
+      client.synced.set(abs, readFileSync(abs, "utf8"));
     } catch {
       // Unreadable; it is re-sent when used.
     }
@@ -152,38 +182,42 @@ async function startWorker(ctx: Ctx): Promise<ChildProcess> {
 
 /**
  * Sends the on-disk text of files the server has not seen in that state (didOpen/didChange), so
- * its index matches the disk after edits. With `force`, every file is sent and its fresh
+ * its index matches the disk after edits. Godot handles them in the order they are sent, so a group
+ * gets the same answers as one file at a time. With `force`, every file is sent and its fresh
  * diagnostics are returned. `skipped` collects the files without diagnostics and the reason.
  */
 export async function syncFiles(
-  ctx: Ctx,
   client: LspClient,
   absPaths: string[],
   force = false,
   skipped = new Map<string, string>(),
 ): Promise<Map<string, LspDiagnostic[]>> {
-  const s = state(ctx);
   const out = new Map<string, LspDiagnostic[]>();
-  for (const abs of absPaths) {
+  const sync = async (abs: string): Promise<LspDiagnostic[] | string | undefined> => {
     let text: string;
     try {
       text = readFileSync(abs, "utf8");
     } catch {
-      skipped.set(abs, "the file could not be read; check that it exists and is readable");
-      continue;
+      return "the file could not be read; check that it exists and is readable";
     }
-    if (!force && s.sent.get(abs) === text) continue;
-    s.sent.set(abs, text);
+    if (!force && client.synced.get(abs) === text) return undefined;
     // Godot sometimes publishes nothing for a file right after a restart; one retry, then move on.
-    try {
-      out.set(abs, await client.sync(abs, text));
-    } catch (error) {
-      if (client.closed) throw error;
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        out.set(abs, await client.sync(abs, text));
-      } catch {
-        skipped.set(abs, "the language server published no diagnostics for it; validate it alone with path to retry");
+        return await client.sync(abs, text);
+      } catch (error) {
+        if (client.closed) throw error;
       }
+    }
+    return "the language server published no diagnostics for it; validate it alone with path to retry";
+  };
+  const files = [...new Set(absPaths)];
+  for (let i = 0; i < files.length; i += GROUP) {
+    if (callScope.getStore()?.signal.aborted) fail("The check was cancelled.");
+    const group = files.slice(i, i + GROUP);
+    for (const [j, result] of (await Promise.all(group.map(sync))).entries()) {
+      if (typeof result === "string") skipped.set(group[j]!, result);
+      else if (result) out.set(group[j]!, result);
     }
   }
   return out;
@@ -191,5 +225,5 @@ export async function syncFiles(
 
 /** Re-sends every project script changed on disk since the server last saw it. */
 export async function syncProject(ctx: Ctx, client: LspClient): Promise<void> {
-  await syncFiles(ctx, client, projectFiles(ctx.project.root, [".gd"]));
+  await syncFiles(client, projectFiles(ctx.project.root, [".gd"]));
 }

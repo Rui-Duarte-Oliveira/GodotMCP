@@ -18,8 +18,8 @@ const SCREEN_CLASSES := {
 ## node. With both `path` and `property`, descends into that sub-resource of the file.
 static func target(ctx: Object, p: Dictionary) -> Variant:
 	var obj: Object = null
-	var label := ""
-	var path := str(p.get("path", ""))
+	var label: String = ""
+	var path: String = str(p.get("path", ""))
 	if not path.is_empty():
 		path = ctx.normalize_path(path)
 		if not ResourceLoader.exists(path):
@@ -39,7 +39,7 @@ static func target(ctx: Object, p: Dictionary) -> Variant:
 			'Pass path: "res://….tres", or node (and property) for a resource on a scene node.'
 		)
 	# A script that cannot reload blocks edits (see parse_values), not reading what the editor has.
-	var prop := str(p.get("property", ""))
+	var prop: String = str(p.get("property", ""))
 	var checked: Dictionary = ctx.check_script(obj, prop)
 	if not prop.is_empty():
 		if not has_property(obj, prop):
@@ -53,7 +53,7 @@ static func target(ctx: Object, p: Dictionary) -> Variant:
 		ctx.check_script(obj)
 		label = "%s:%s" % [label, prop]
 	if not obj is Resource:
-		var message := (
+		var message: String = (
 			"%s is a node, not a resource; pass property: the node property that holds the resource."
 			% label
 		)
@@ -66,15 +66,15 @@ static func has_property(obj: Object, prop: String) -> bool:
 
 
 static func did_you_mean(obj: Object, prop: String) -> String:
-	var best := ""
-	var best_score := 0.4
-	for info in obj.get_property_list():
+	var best: String = ""
+	var best_score: float = 0.4
+	for info: Dictionary in obj.get_property_list():
 		if (
 			not int(info.usage) & PROPERTY_USAGE_EDITOR
 			and not int(info.usage) & PROPERTY_USAGE_STORAGE
 		):
 			continue
-		var score := prop.similarity(str(info.name))
+		var score: float = prop.similarity(str(info.name))
 		if score > best_score:
 			best_score = score
 			best = str(info.name)
@@ -83,7 +83,7 @@ static func did_you_mean(obj: Object, prop: String) -> String:
 
 ## New instance of a built-in Resource class or a script class (class_name). Returns it or an error.
 static func new_resource(ctx: Object, type: String) -> Variant:
-	for info in ProjectSettings.get_global_class_list():
+	for info: Dictionary in ProjectSettings.get_global_class_list():
 		if str(info["class"]) == type:
 			var script: Script = load(str(info.path))
 			if (
@@ -101,7 +101,7 @@ static func new_resource(ctx: Object, type: String) -> Variant:
 			inst.set_script(script)
 			return inst
 	if not ClassDB.class_exists(type):
-		var message := (
+		var message: String = (
 			'Unknown resource class "%s"; use a built-in class like StyleBoxFlat or a class_name.'
 			% type
 		)
@@ -144,8 +144,8 @@ static func _spec(raw: Variant) -> Variant:
 	if typeof(raw) == TYPE_DICTIONARY and raw.has("type"):
 		return raw
 	if typeof(raw) == TYPE_STRING:
-		var regex := RegEx.create_from_string("^\\s*([A-Za-z_][A-Za-z0-9_]*)\\.new\\(\\s*\\)\\s*$")
-		var m := regex.search(raw)
+		var regex: RegEx = RegEx.create_from_string("^\\s*([A-Za-z_][A-Za-z0-9_]*)\\.new\\(\\s*\\)\\s*$")
+		var m: RegExMatch = regex.search(raw)
 		if m != null:
 			return {"type": m.get_string(1)}
 	return null
@@ -170,7 +170,7 @@ static func build(ctx: Object, spec: Dictionary) -> Variant:
 	var made: Variant = new_resource(ctx, str(spec.type))
 	if ctx.is_err(made):
 		return made
-	for key in spec:
+	for key: String in spec:
 		if key == "type":
 			continue
 		var err: Variant = set_now(ctx, made, str(key), spec[key])
@@ -201,6 +201,46 @@ static func check_export(ctx: Object, obj: Object, prop: String, value: Variant)
 	return {}
 
 
+## A reload can leave a typed field null. Even a trial assignment can stick because undo
+## cannot restore null to that type. Inspect the path without calling any setter.
+static func check_kept(ctx: Object, obj: Object, path: String, label: String) -> Dictionary:
+	for prop: String in path.split(":"):
+		var value: Variant = obj.get(prop)
+		if value == null:
+			if _never_null(obj.get_script() as GDScript, prop):
+				return ctx.err(
+					"%s unexpectedly holds null; run godot_editor restart before editing it." % label
+				)
+			break
+		if not value is Object:
+			break
+		obj = value
+	return {}
+
+
+## Only live script instances can have a damaged field after a reload. A non-tool
+## placeholder can legitimately show null for a default like PackedStringArray().
+## check_export handles those placeholders separately.
+static func _never_null(script: GDScript, prop: String) -> bool:
+	if script == null or not script.is_tool():
+		return false
+	var typed: bool = script.get_script_property_list().any(
+		func(info: Dictionary) -> bool:
+			return (
+				info.name == prop
+				and int(info.usage) & PROPERTY_USAGE_STORAGE
+				and not int(info.type) in [TYPE_NIL, TYPE_OBJECT]
+			)
+	)
+	# "@export var count = 1" lists the type of its default, but the variable takes null.
+	var untyped: RegEx = RegEx.create_from_string("(?m)^(?:@.*\\s)?var\\s+%s\\s*=" % prop)
+	while typed and script != null:
+		if untyped.search(script.source_code) != null:
+			return false
+		script = script.get_base_script()
+	return typed
+
+
 ## Sets a property immediately (on objects not yet in the editor). Returns null or an error.
 static func set_now(ctx: Object, obj: Object, prop: String, raw: Variant) -> Variant:
 	var checked: Dictionary = ctx.check_script(obj)
@@ -210,10 +250,10 @@ static func set_now(ctx: Object, obj: Object, prop: String, raw: Variant) -> Var
 		return ctx.err(
 			'%s has no property "%s"%s.' % [obj.get_class(), prop, did_you_mean(obj, prop)]
 		)
-	var parsed := value_for(ctx, obj, prop, raw)
+	var parsed: Dictionary = value_for(ctx, obj, prop, raw)
 	if ctx.is_err(parsed):
 		return parsed
-	var rejected := check_export(ctx, obj, prop, parsed.value)
+	var rejected: Dictionary = check_export(ctx, obj, prop, parsed.value)
 	if not rejected.is_empty():
 		return rejected
 	obj.set(prop, parsed.value)
@@ -225,15 +265,15 @@ static func parse_values(ctx: Object, obj: Object, values: Dictionary, label: St
 	var checked: Dictionary = ctx.check_script(obj)
 	if ctx.is_err(checked):
 		return checked
-	var out := {}
-	for key in values:
-		var prop := str(key)
+	var out: Dictionary = {}
+	for key: String in values:
+		var prop: String = str(key)
 		if not has_property(obj, prop):
 			return ctx.err('%s has no property "%s"%s.' % [label, prop, did_you_mean(obj, prop)])
-		var parsed := value_for(ctx, obj, prop, values[key])
+		var parsed: Dictionary = value_for(ctx, obj, prop, values[key])
 		if ctx.is_err(parsed):
 			return ctx.err("%s:%s: %s" % [label, prop, parsed._error])
-		var rejected := check_export(ctx, obj, prop, parsed.value)
+		var rejected: Dictionary = check_export(ctx, obj, prop, parsed.value)
 		if not rejected.is_empty():
 			return rejected
 		out[prop] = parsed.value
@@ -242,20 +282,20 @@ static func parse_values(ctx: Object, obj: Object, values: Dictionary, label: St
 
 ## Adds do/undo property pairs for parsed values to the open undo action.
 static func add_props(ur: EditorUndoRedoManager, obj: Object, parsed: Dictionary) -> void:
-	for prop in parsed:
+	for prop: String in parsed:
 		ur.add_do_property(obj, prop, parsed[prop])
 		ur.add_undo_property(obj, prop, obj.get(prop))
 
 
 ## Stored properties that differ from the class default, as wire values.
 static func props(ctx: Object, res: Object, verbose: bool = false) -> Dictionary:
-	var out := {}
+	var out: Dictionary = {}
 	var script: Script = res.get_script()
-	for info in res.get_property_list():
-		var usage := int(info.usage)
+	for info: Dictionary in res.get_property_list():
+		var usage: int = int(info.usage)
 		if not usage & PROPERTY_USAGE_STORAGE:
 			continue
-		var name := str(info.name)
+		var name: String = str(info.name)
 		if name in SKIP_PROPS:
 			continue
 		var value: Variant = res.get(name)
@@ -275,8 +315,8 @@ static func props(ctx: Object, res: Object, verbose: bool = false) -> Dictionary
 static func summary(res: Resource) -> String:
 	var changed: PackedStringArray = []
 	var script: Script = res.get_script()
-	for info in res.get_property_list():
-		var name := str(info.name)
+	for info: Dictionary in res.get_property_list():
+		var name: String = str(info.name)
 		if (
 			int(info.usage) & PROPERTY_USAGE_STORAGE
 			and not name in SKIP_PROPS
@@ -310,18 +350,15 @@ static func save(
 	ctx: Object, res: Resource, path: String, uid: int = ResourceUID.INVALID_ID
 ) -> Variant:
 	path = ctx.normalize_path(path)
-	if not path.get_extension() in ["tres", "res"]:
+	if not path.get_extension().to_lower() in ["tres", "res"]:
 		return ctx.err("Save resources as .tres or .res, not %s." % path.get_file())
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var err := ResourceSaver.save(res, path)
+	var err: Error = ResourceSaver.save(res, path)
 	if err != OK:
 		return ctx.err("Could not save %s (%s)." % [path, error_string(err)])
-	if uid != ResourceUID.INVALID_ID and file_uid(path) != uid:
-		if not ResourceSaver.has_method("set_uid"):
-			return ctx.err("%s lost its uid when rewritten; keeping it needs Godot 4.6+." % path)
-		err = ResourceSaver.call("set_uid", path, uid)
-		if err != OK:
-			return ctx.err("Could not keep the uid of %s (%s)." % [path, error_string(err)])
+	err = restore_uids(path, uid)
+	if err != OK:
+		return ctx.err("Could not keep the uids in %s (%s)." % [path, error_string(err)])
 	if res.resource_path != path:
 		res.take_over_path(path)
 	# Without an editor (core/headless.gd) there is no filesystem dock to tell.
@@ -330,15 +367,59 @@ static func save(
 	return null
 
 
+## Writes the uids that Godot saves only inside the editor: the file's own (`uid`, when valid) and,
+## in a text file, those of the files it uses. A binary file gets its own on Godot 4.6+.
+static func restore_uids(path: String, uid: int) -> Error:
+	if not is_text(path):
+		# Outside the editor, Godot can still name the uid that the save has just dropped.
+		var kept: bool = Engine.is_editor_hint() and file_uid(path) == uid
+		if uid == ResourceUID.INVALID_ID or kept:
+			return OK
+		if not ResourceSaver.has_method("set_uid"):
+			return ERR_UNAVAILABLE
+		return ResourceSaver.call("set_uid", path, uid)
+	var text: String = FileAccess.get_file_as_string(path)
+	var lines: PackedStringArray = text.split("\n")
+	if uid != ResourceUID.INVALID_ID and file_uid(path) != uid:
+		lines[0] = '%s uid="%s"]' % [lines[0].trim_suffix("]"), ResourceUID.id_to_text(uid)]
+	# Godot writes these lines first, so a string further down cannot look like one.
+	var reference: RegEx = RegEx.create_from_string('^\\[ext_resource type="[^"]*"(?= path="([^"]*)")')
+	for i: int in range(1, lines.size()):
+		if not lines[i].is_empty() and not lines[i].begins_with("[ext_resource "):
+			break
+		var m: RegExMatch = reference.search(lines[i])
+		var used: int = file_uid(m.get_string(1)) if m != null else ResourceUID.INVALID_ID
+		if used != ResourceUID.INVALID_ID:
+			lines[i] = lines[i].insert(m.get_end(), ' uid="%s"' % ResourceUID.id_to_text(used))
+	var restored: String = "\n".join(lines)
+	if restored == text:
+		return OK
+	# Replace the file only once the new one is complete.
+	var tmp: String = path + ".mcp-tmp"
+	var f: FileAccess = FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return FileAccess.get_open_error()
+	f.store_string(restored)
+	var err: Error = f.get_error()
+	f.close()
+	if err == OK:
+		err = DirAccess.rename_absolute(tmp, path)
+	if err != OK:
+		DirAccess.remove_absolute(tmp)
+	return err
+
+
+static func is_text(path: String) -> bool:
+	return path.get_extension().to_lower() in ["tres", "tscn"]
+
+
 ## The uid a resource file declares, read from its header: outside the editor ResourceLoader
 ## knows only uids an import scan registered.
 static func file_uid(path: String) -> int:
-	var f: FileAccess = (
-		FileAccess.open(path, FileAccess.READ) if path.get_extension() in ["tres", "tscn"] else null
-	)
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ) if is_text(path) else null
 	if f == null:
 		return ResourceLoader.get_resource_uid(path)
-	var m := RegEx.create_from_string('\\buid="(uid://[^"]+)"').search(f.get_line())
+	var m: RegExMatch = RegEx.create_from_string('\\buid="(uid://[^"]+)"').search(f.get_line())
 	return ResourceUID.text_to_id(m.get_string(1)) if m != null else ResourceUID.INVALID_ID
 
 
@@ -357,9 +438,9 @@ static func project_files() -> Array:
 	]
 	while not stack.is_empty():
 		var dir: EditorFileSystemDirectory = stack.pop_back()
-		for i in dir.get_subdir_count():
+		for i: int in dir.get_subdir_count():
 			stack.append(dir.get_subdir(i))
-		for i in dir.get_file_count():
+		for i: int in dir.get_file_count():
 			out.append(dir.get_file_path(i))
 	return out
 
@@ -367,18 +448,18 @@ static func project_files() -> Array:
 static func current_screen() -> String:
 	# In 4.8 the legacy main screen container is empty. Detached docks can be visible too.
 	if EditorInterface.has_method("get_dock_by_name"):
-		for label in SCREEN_CLASSES.values():
+		for label: String in SCREEN_CLASSES.values():
 			var dock: Control = EditorInterface.call("get_dock_by_name", label)
 			if dock != null and dock.visible and dock.get_parent().is_class("EditorMainScreen"):
 				return label
 		return ""
-	for child in EditorInterface.get_editor_main_screen().get_children():
+	for child: Node in EditorInterface.get_editor_main_screen().get_children():
 		if child is Control and (child as Control).visible:
 			# Godot 4.7 wraps some screens (Script, Game) in a WindowWrapper.
 			var candidates: Array[Node] = [child]
 			candidates.append_array(child.get_children())
-			for n in candidates:
-				for cls in SCREEN_CLASSES:
+			for n: Node in candidates:
+				for cls: String in SCREEN_CLASSES:
 					if n.is_class(cls):
 						return SCREEN_CLASSES[cls]
 			return str(child.name)

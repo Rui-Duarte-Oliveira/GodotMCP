@@ -7,7 +7,7 @@ unpacked folder.
 
 `godot-mcp` (on Windows `godot-mcp.exe`) is an MCP server for Godot 4 projects. An MCP client
 (Claude Code, Codex, Cursor, …) starts it over stdio and talks to it. Do not run it by hand,
-except for `install`, `--check-update`, `--version` and `--help`. Otherwise it waits for MCP messages.
+except for `install`, `--install-plugin`, `--check-update`, `--version` and `--help`. Otherwise it waits for MCP messages.
 
 This folder holds:
 
@@ -22,6 +22,20 @@ This folder holds:
 Linux or Windows 10/11 (x64), or macOS on Apple silicon (experimental), and a standard (non-.NET)
 Godot 4.4 or newer; 4.8 is recommended.
 Nothing else: no Node.js, no npm.
+
+## Codex and ChatGPT Desktop plugin
+
+From this folder, run `./godot-mcp --install-plugin` or, in Windows PowerShell,
+`.\godot-mcp.exe --install-plugin`. Restart ChatGPT Desktop and install **Godot MCP**
+from your personal marketplace under **Plugins**. To install through a recent Codex CLI
+in the same command, add `--codex`.
+
+The installer adds the server and skill to your personal marketplace in `~/.agents/plugins/`.
+You can delete the download. If you already have a manual `godot` server, disable it
+before enabling the plugin. Start a new local chat in your Godot project and ask the
+agent to open this project and install the Godot MCP addon. Restart Godot if already open.
+You can skip the manual setup below, but read
+[Before you hand over to the agent](#before-you-hand-over-to-the-agent).
 
 ## 3. Put the program somewhere permanent
 
@@ -70,7 +84,12 @@ claude mcp add godot -- ~/.local/opt/godot-mcp/godot-mcp
 claude mcp add godot -- "$env:LOCALAPPDATA\Programs\godot-mcp\godot-mcp.exe"
 ```
 
-**Codex**, in `~/.codex/config.toml`:
+**Codex and ChatGPT Desktop** share local MCP settings. In the desktop app, open
+**Settings → MCP servers → Add server**, choose **STDIO** and enter the program's full
+path as the command and your project folder as the argument. Save and restart.
+ChatGPT web doesn't read these settings.
+
+Alternatively, configure the same server in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.godot]
@@ -88,7 +107,13 @@ quotes keep the backslashes) and `args = ["C:/path/to/your/project"]`.
 **Cursor**, in `.cursor/mcp.json` in the project:
 
 ```json
-{ "mcpServers": { "godot": { "command": "/home/you/.local/opt/godot-mcp/godot-mcp" } } }
+{ "mcpServers": { "godot": { "type": "stdio", "command": "/home/you/.local/opt/godot-mcp/godot-mcp", "args": ["/path/to/your/project"] } } }
+```
+
+**VS Code**, in `.vscode/mcp.json` with the project folder open:
+
+```json
+{ "servers": { "godot": { "type": "stdio", "command": "/home/you/.local/opt/godot-mcp/godot-mcp", "args": ["${workspaceFolder}"] } } }
 ```
 
 On Windows: `"command": "C:/Users/you/AppData/Local/Programs/godot-mcp/godot-mcp.exe"`.
@@ -132,6 +157,19 @@ version, the project with `addon: {files: true, plugin: true, autoload: true}`, 
 The agent reaches the editor you open on the project (Godot's editor, with the plugin enabled) by
 itself. Without one open, `godot_editor {action: "start"}` opens it; `godot_status` then shows
 `editor: {connected: true, …}`.
+
+### Before you hand over to the agent
+
+Do this before the first request and each time after:
+
+1. Save your scenes, scripts and resources. Godot MCP expects to be the only one changing the
+   project while an agent works. It does not lock the project.
+2. Let the agent finish before you change the project again. You can watch in the editor, or press
+   **Stop** in its toolbar to interrupt the agent. Work that already started may still finish.
+3. Review the changes, then continue.
+
+Several agents can read at the same time. Let only one change the project at a time, also with
+tools other than Godot MCP.
 
 ## 8. Update and remove
 

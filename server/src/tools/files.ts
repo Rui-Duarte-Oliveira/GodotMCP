@@ -34,7 +34,7 @@ export default defineTool({
       run: async (a, ctx) => f.read(ctx, a.path, a.start, a.end),
     },
     write: {
-      desc: "Create or overwrite a text file (refused if it changed since you read it, or is an open scene with unsaved edits).",
+      desc: "Create or overwrite a text file (refused if it changed since you read it, or the editor holds unsaved changes to it).",
       params: { path: z.string(), text: z.string() },
       edits: true,
       run: async (a, ctx) => f.write(ctx, a.path, a.text),
@@ -98,9 +98,10 @@ export default defineTool({
       run: async (a, ctx) => copyFrom(ctx, a),
     },
     usages: {
-      desc: "Where a file (res:// or uid://) or folder is referenced, by file: count, lines, names used.",
-      params: { path: z.string() },
-      run: async (a, ctx) => f.usages(ctx, a.path),
+      desc: "Where a file (res:// or uid://) or folder is referenced, by file: count, lines, names used. Several paths answer with one entry each under usages.",
+      params: { path: z.string().optional(), paths: z.array(z.string()).optional() },
+      example: { path: "res://player.gd" },
+      run: async (a, ctx) => f.usages(ctx, pathList(a)),
     },
   },
 });

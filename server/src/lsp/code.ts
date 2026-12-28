@@ -122,7 +122,7 @@ function asLocations(result: unknown): Location[] {
 export async function symbols(ctx: Ctx, path: string): Promise<unknown> {
   const abs = ctx.project.abs(path);
   const client = await languageServer(ctx);
-  await syncFiles(ctx, client, [abs]);
+  await syncFiles(client, [abs]);
   const result = await client.request<DocSymbol[]>("textDocument/documentSymbol", {
     textDocument: { uri: pathToFileURL(abs).href },
   });
@@ -244,7 +244,6 @@ export async function rename(ctx: Ctx, spot: Spot, newName: string, apply: boole
   if (!apply) return { name: newName, edits, applied: false, ...warnings };
   await ctx.files.writeMany(files);
   await syncFiles(
-    ctx,
     client,
     scripts.map((path) => ctx.project.abs(path)),
   );
@@ -289,7 +288,7 @@ export async function workspaceSymbols(ctx: Ctx, query: string, limit = 50): Pro
     });
     const visit = (list: DocSymbol[], container: string) => {
       for (const s of list) {
-        const isFile = s.kind === 5 && s.name.endsWith(".gd");
+        const isFile = s.kind === 5 && /\.gd$/i.test(s.name);
         if (!isFile && s.name.toLowerCase().includes(needle)) {
           found.push({
             name: container ? `${container}.${s.name}` : s.name,

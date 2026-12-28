@@ -17,7 +17,7 @@ const SPECIAL_CHARS := {"\n": KEY_ENTER, "\t": KEY_TAB, "\b": KEY_BACKSPACE}
 var rt: McpRuntimeCore
 ## The Control that the last point of _point was taken from, else null.
 var _target: Control = null
-var _holds := McpInputHolds.new()
+var _holds: McpInputHolds = McpInputHolds.new()
 
 
 func setup() -> void:
@@ -44,7 +44,7 @@ func methods() -> Dictionary:
 
 
 func action(p: Dictionary) -> Variant:
-	var name := str(p.get("name", ""))
+	var name: String = str(p.get("name", ""))
 	if not InputMap.has_action(name):
 		var known: Array = InputMap.get_actions().filter(
 			func(a: StringName) -> bool: return not str(a).begins_with("ui_")
@@ -52,21 +52,21 @@ func action(p: Dictionary) -> Variant:
 		return rt.err(
 			'Input action "%s" does not exist; project actions: %s.' % [name, ", ".join(known)]
 		)
-	var state := str(p.get("state", "tap"))
-	var hold := float(p.get("seconds", 0.0))
+	var state: String = str(p.get("state", "tap"))
+	var hold: float = float(p.get("seconds", 0.0))
 	if hold > 0.0:
 		state = "press"
-	var strength := clampf(float(p.get("strength", 1.0)), 0.0, 1.0)
-	var ev := InputEventAction.new()
+	var strength: float = clampf(float(p.get("strength", 1.0)), 0.0, 1.0)
+	var ev: InputEventAction = InputEventAction.new()
 	ev.action = name
 	ev.strength = strength
-	var id := "action:" + name
+	var id: String = "action:" + name
 	if state != "release":
 		ev.pressed = true
 		_holds.send(ev, id)
 	if state == "tap":
 		await _frames(2)
-	var up := InputEventAction.new()
+	var up: InputEventAction = InputEventAction.new()
 	up.action = name
 	up.pressed = false
 	if state != "press":
@@ -80,31 +80,31 @@ func action(p: Dictionary) -> Variant:
 
 
 func key(p: Dictionary) -> Variant:
-	var combo := str(p.get("key", ""))
+	var combo: String = str(p.get("key", ""))
 	var parsed: Variant = _parse_combo(combo)
 	if typeof(parsed) == TYPE_DICTIONARY and parsed.has("_error"):
 		return parsed
 	var keys: Array = parsed
-	var state := str(p.get("state", "tap"))
-	var hold := float(p.get("seconds", 0.0))
+	var state: String = str(p.get("state", "tap"))
+	var hold: float = float(p.get("seconds", 0.0))
 	if hold > 0.0:
 		state = "press"
 	var main: int = keys[-1]
 	var mods: Array = keys.slice(0, keys.size() - 1)
 	if state != "release":
-		for i in mods.size():
+		for i: int in mods.size():
 			_holds.send(_key_event(mods[i], true, mods.slice(0, i + 1)), "key:%d" % mods[i])
 		_holds.send(_key_event(main, true, mods), "key:%d" % main)
 	if state == "tap":
 		await _frames(2)
 	if state != "press":
 		_holds.send(_key_event(main, false, mods), "key:%d" % main)
-		for i in range(mods.size() - 1, -1, -1):
+		for i: int in range(mods.size() - 1, -1, -1):
 			_holds.send(_key_event(mods[i], false, mods.slice(0, i)), "key:%d" % mods[i])
 	await _frames(1)
 	if hold > 0.0:
 		var releases: Dictionary[String, InputEvent] = {"key:%d" % main: _key_event(main, false, mods)}
-		for i in range(mods.size() - 1, -1, -1):
+		for i: int in range(mods.size() - 1, -1, -1):
 			releases["key:%d" % mods[i]] = _key_event(mods[i], false, mods.slice(0, i))
 		_holds.schedule(releases, hold, str(p.get("token", "")))
 		return {"key": combo, "held": true, "release_in": hold}
@@ -126,7 +126,7 @@ func cancel_hold(p: Dictionary) -> Variant:
 ## Keeps the developer's real mouse and keyboard out of the game (on), so only agent input reaches
 ## its nodes, or lets it in again.
 func block(p: Dictionary) -> Variant:
-	var on := bool(p.get("on", true))
+	var on: bool = bool(p.get("on", true))
 	rt.block_real_input = on
 	return {"blocked": on}
 
@@ -135,10 +135,10 @@ func mouse(p: Dictionary) -> Variant:
 	var at: Variant = _point(p, "pos")
 	if typeof(at) == TYPE_DICTIONARY:
 		return at
-	var target := _target
-	var target_name := Game.label(rt.get_tree(), target) if target != null else ""
-	var state := str(p.get("state", "tap"))
-	var button := int(BUTTONS.get(str(p.get("button", "left")), 0))
+	var target: Control = _target
+	var target_name: String = Game.label(rt.get_tree(), target) if target != null else ""
+	var state: String = str(p.get("state", "tap"))
+	var button: int = int(BUTTONS.get(str(p.get("button", "left")), 0))
 	if button == 0:
 		return rt.err('Unknown mouse button "%s"; use left, right or middle.' % p.get("button"))
 	_motion(at, Vector2.ZERO, 0)
@@ -146,11 +146,11 @@ func mouse(p: Dictionary) -> Variant:
 		await _frames(1)
 		return {"moved": _vec_text(at)}
 	await _frames(1)
-	var cover := _cover(target) if is_instance_valid(target) else ""
-	var clicks := 2 if state == "double" else 1
+	var cover: String = _cover(target) if is_instance_valid(target) else ""
+	var clicks: int = 2 if state == "double" else 1
 	if state == "double":
 		state = "tap"
-	for i in clicks:
+	for i: int in clicks:
 		if state != "release":
 			_holds.send(_button_event(button, true, at, i == 1), "button:%d" % button)
 		if state == "tap":
@@ -158,7 +158,7 @@ func mouse(p: Dictionary) -> Variant:
 		if state != "press":
 			_holds.send(_button_event(button, false, at, false), "button:%d" % button)
 		await _frames(1)
-	var out := {
+	var out: Dictionary = {
 		"clicked" if state == "tap" else state: _vec_text(at), "button": p.get("button", "left"),
 	}
 	if p.has("text") and not p.has("pos") and not p.has("node"):
@@ -178,14 +178,14 @@ func drag(p: Dictionary) -> Variant:
 	var to: Variant = _point(p, "to")
 	if typeof(to) == TYPE_DICTIONARY:
 		return to
-	var button := int(BUTTONS.get(str(p.get("button", "left")), MOUSE_BUTTON_LEFT))
-	var steps := clampi(int(p.get("steps", 10)), 1, 300)
+	var button: int = int(BUTTONS.get(str(p.get("button", "left")), MOUSE_BUTTON_LEFT))
+	var steps: int = clampi(int(p.get("steps", 10)), 1, 300)
 	_motion(from, Vector2.ZERO, 0)
 	await _frames(1)
 	_holds.send(_button_event(button, true, from, false), "button:%d" % button)
 	await _frames(1)
 	var last: Vector2 = from
-	for i in range(1, steps + 1):
+	for i: int in range(1, steps + 1):
 		var point: Vector2 = from.lerp(to, float(i) / steps)
 		_motion(point, _to_window(point) - _to_window(last), 1 << (button - 1))
 		last = point
@@ -217,17 +217,17 @@ func touch(p: Dictionary) -> Variant:
 				return b
 		starts.append(a)
 		ends.append(b)
-	var state := str(p.get("state", "tap"))
-	var steps := clampi(int(p.get("steps", 10)), 1, 300)
-	var moving := starts != ends
+	var state: String = str(p.get("state", "tap"))
+	var steps: int = clampi(int(p.get("steps", 10)), 1, 300)
+	var moving: bool = starts != ends
 	if state != "release":
-		for i in starts.size():
+		for i: int in starts.size():
 			_holds.send(_touch_event(i, true, starts[i]), "touch:%d" % i)
 		await _frames(1)
 	if moving:
-		for s in range(1, steps + 1):
-			for i in starts.size():
-				var ev := InputEventScreenDrag.new()
+		for s: int in range(1, steps + 1):
+			for i: int in starts.size():
+				var ev: InputEventScreenDrag = InputEventScreenDrag.new()
 				ev.index = i
 				var prev: Vector2 = starts[i].lerp(ends[i], float(s - 1) / steps)
 				var point: Vector2 = starts[i].lerp(ends[i], float(s) / steps)
@@ -238,7 +238,7 @@ func touch(p: Dictionary) -> Variant:
 	elif state == "tap":
 		await _frames(1)
 	if state != "press":
-		for i in ends.size():
+		for i: int in ends.size():
 			_holds.send(_touch_event(i, false, ends[i]), "touch:%d" % i)
 		await _frames(1)
 	return {"touched": starts.map(_vec_text), "fingers": starts.size()}
@@ -248,12 +248,12 @@ func wheel(p: Dictionary) -> Variant:
 	var at: Variant = _point(p, "pos")
 	if typeof(at) == TYPE_DICTIONARY:
 		return at
-	var dy := int(p.get("dy", 0))
+	var dy: int = int(p.get("dy", 0))
 	if dy == 0:
 		return rt.err("Pass dy: notches to scroll, positive down, negative up.")
 	_motion(at, Vector2.ZERO, 0)
-	for i in absi(dy):
-		var b := MOUSE_BUTTON_WHEEL_DOWN if dy > 0 else MOUSE_BUTTON_WHEEL_UP
+	for i: int in absi(dy):
+		var b: MouseButton = MOUSE_BUTTON_WHEEL_DOWN if dy > 0 else MOUSE_BUTTON_WHEEL_UP
 		rt.inject(_button_event(b, true, at, false))
 		rt.inject(_button_event(b, false, at, false))
 		await _frames(1)
@@ -262,10 +262,10 @@ func wheel(p: Dictionary) -> Variant:
 
 ## Types text as key events with the character's unicode, so LineEdit/TextEdit insert it exactly.
 func text(p: Dictionary) -> Variant:
-	var content := str(p.get("text", ""))
+	var content: String = str(p.get("text", ""))
 	if content.is_empty() or content.length() > MAX_TEXT:
 		return rt.err("Pass text of 1 to %d characters." % MAX_TEXT)
-	var focus := ""
+	var focus: String = ""
 	if p.has("node"):
 		var n: Variant = rt.find_node(str(p.node))
 		if typeof(n) == TYPE_DICTIONARY:
@@ -285,17 +285,17 @@ func text(p: Dictionary) -> Variant:
 				"%s could not take keyboard focus; is it visible and focus_mode not None?" % p.node
 			)
 		focus = str(p.node)
-	for i in content.length():
-		var c := content[i]
-		var code := content.unicode_at(i)
-		var press := InputEventKey.new()
+	for i: int in content.length():
+		var c: String = content[i]
+		var code: int = content.unicode_at(i)
+		var press: InputEventKey = InputEventKey.new()
 		press.pressed = true
 		if SPECIAL_CHARS.has(c):
 			press.keycode = SPECIAL_CHARS[c]
 			press.physical_keycode = press.keycode
 		else:
 			press.unicode = code
-			var plain := _plain_keycode(c)
+			var plain: int = _plain_keycode(c)
 			press.keycode = plain
 			press.physical_keycode = plain
 			press.key_label = plain
@@ -307,7 +307,7 @@ func text(p: Dictionary) -> Variant:
 		if i % 16 == 15:
 			await _frames(1)
 	await _frames(1)
-	var out := {"typed": content.length()}
+	var out: Dictionary = {"typed": content.length()}
 	if not focus.is_empty():
 		out.node = focus
 		var control: Control = rt.find_node(focus)
@@ -318,7 +318,7 @@ func text(p: Dictionary) -> Variant:
 
 ## Releases everything this helper pressed and has not released (actions, keys, buttons, touches).
 func release_all(_p: Dictionary) -> Variant:
-	var released := _holds.release_all()
+	var released: Array[String] = _holds.release_all()
 	await _frames(1)
 	return {"released": released}
 
@@ -333,30 +333,30 @@ func settle(_p: Dictionary) -> Variant:
 ## Window pixel position of a viewport point, a node's center or the Control showing `text`, plus
 ## the process id (real desktop input).
 func locate(p: Dictionary) -> Variant:
-	var out := {"pid": OS.get_process_id()}
+	var out: Dictionary = {"pid": OS.get_process_id()}
 	if p.has("pos") or p.has("node") or p.has("text"):
 		var at: Variant = _point(p, "pos")
 		if typeof(at) == TYPE_DICTIONARY:
 			return at
-		var w := _to_window(at)
+		var w: Vector2 = _to_window(at)
 		out.x = roundi(w.x)
 		out.y = roundi(w.y)
-	var win := rt.get_tree().root
+	var win: Window = rt.get_tree().root
 	out.window = [win.size.x, win.size.y]
 	return out
 
 
 ## With no filter include icon-only controls as well as text.
 func find(p: Dictionary) -> Variant:
-	var hits := Controls.controls_with_text(
+	var hits: Array = Controls.controls_with_text(
 		rt.get_tree(), str(p.get("text", "")), true, not p.has("text")
 	)
 	var out: Array = []
-	var offset := int(p.get("offset", 0))
-	var end := offset + int(p.get("limit", 20))
+	var offset: int = int(p.get("offset", 0))
+	var end: int = offset + int(p.get("limit", 20))
 	for c: Control in hits.slice(offset, end):
-		var rect := Controls.visible_rect(c)
-		var match_info := {
+		var rect: Rect2 = Controls.visible_rect(c)
+		var match_info: Dictionary = {
 			"node": Game.label(rt.get_tree(), c),
 			"type": c.get_class(),
 			"text": Controls.shown_text(c),
@@ -367,19 +367,19 @@ func find(p: Dictionary) -> Variant:
 		if c.has_focus() and not p.has("text"):
 			match_info.focused = true
 		out.append(match_info)
-	var result := {"matches": out, "total": hits.size()}
+	var result: Dictionary = {"matches": out, "total": hits.size()}
 	if end < hits.size():
 		result.next_offset = end
 	return result
 
 
 func _frames(count: int) -> void:
-	for i in count:
+	for i: int in count:
 		await rt.get_tree().process_frame
 
 
 func _key_event(code: int, pressed: bool, mods: Array) -> InputEventKey:
-	var ev := InputEventKey.new()
+	var ev: InputEventKey = InputEventKey.new()
 	ev.keycode = code
 	ev.physical_keycode = code
 	ev.key_label = code
@@ -389,7 +389,7 @@ func _key_event(code: int, pressed: bool, mods: Array) -> InputEventKey:
 	ev.alt_pressed = mods.has(KEY_ALT)
 	ev.meta_pressed = mods.has(KEY_META)
 	if mods.is_empty() or mods == [KEY_SHIFT]:
-		var label := OS.get_keycode_string(code)
+		var label: String = OS.get_keycode_string(code)
 		if label.length() == 1:
 			ev.unicode = label.unicode_at(0) if ev.shift_pressed else label.to_lower().unicode_at(0)
 		elif code == KEY_SPACE:
@@ -398,7 +398,7 @@ func _key_event(code: int, pressed: bool, mods: Array) -> InputEventKey:
 
 
 func _button_event(button: int, pressed: bool, at: Vector2, double: bool) -> InputEventMouseButton:
-	var ev := InputEventMouseButton.new()
+	var ev: InputEventMouseButton = InputEventMouseButton.new()
 	ev.button_index = button
 	ev.pressed = pressed
 	ev.double_click = double
@@ -411,7 +411,7 @@ func _button_event(button: int, pressed: bool, at: Vector2, double: bool) -> Inp
 
 
 func _motion(at: Vector2, relative: Vector2, mask: int) -> void:
-	var ev := InputEventMouseMotion.new()
+	var ev: InputEventMouseMotion = InputEventMouseMotion.new()
 	ev.position = _to_window(at)
 	ev.global_position = ev.position
 	ev.relative = relative
@@ -420,7 +420,7 @@ func _motion(at: Vector2, relative: Vector2, mask: int) -> void:
 
 
 func _touch_event(index: int, pressed: bool, at: Vector2) -> InputEventScreenTouch:
-	var ev := InputEventScreenTouch.new()
+	var ev: InputEventScreenTouch = InputEventScreenTouch.new()
 	ev.index = index
 	ev.pressed = pressed
 	ev.position = _to_window(at)
@@ -437,7 +437,7 @@ func _parse_combo(combo: String) -> Variant:
 	if combo.is_empty():
 		return rt.err('Pass key, e.g. "Space", "Enter", "A" or "Ctrl+S".')
 	var out: Array = []
-	var aliases := {
+	var aliases: Dictionary = {
 		"ctrl": KEY_CTRL,
 		"control": KEY_CTRL,
 		"shift": KEY_SHIFT,
@@ -449,8 +449,8 @@ func _parse_combo(combo: String) -> Variant:
 		"return": KEY_ENTER,
 		"del": KEY_DELETE,
 	}
-	for part in combo.split("+"):
-		var name := part.strip_edges()
+	for part: String in combo.split("+"):
+		var name: String = part.strip_edges()
 		if name.is_empty() and combo.ends_with("+"):
 			name = "Plus"
 		var code: int = aliases.get(name.to_lower(), KEY_NONE)
@@ -468,7 +468,7 @@ func _parse_combo(combo: String) -> Variant:
 
 
 func _plain_keycode(c: String) -> int:
-	var upper := c.to_upper()
+	var upper: String = c.to_upper()
 	if upper.length() == 1 and ((upper >= "A" and upper <= "Z") or (upper >= "0" and upper <= "9")):
 		return upper.unicode_at(0)
 	if c == " ":
@@ -479,7 +479,7 @@ func _plain_keycode(c: String) -> int:
 ## The Control under the pointer when it keeps a click from `target`, else "". A target that ignores
 ## the mouse, such as a Label on a Button, leaves the click to what it is drawn on.
 func _cover(target: Control) -> String:
-	var hovered := target.get_viewport().gui_get_hovered_control()
+	var hovered: Control = target.get_viewport().gui_get_hovered_control()
 	if hovered == null or hovered == target or target.is_ancestor_of(hovered):
 		return ""
 	if target.mouse_filter == Control.MOUSE_FILTER_IGNORE and target.is_greater_than(hovered):
@@ -505,7 +505,7 @@ func _point(p: Dictionary, key: String) -> Variant:
 		)
 	if typeof(raw) == TYPE_STRING and not str(raw).strip_edges().begins_with("Vector2"):
 		return _node_center(str(raw))
-	var parsed := Value.from_json(raw, TYPE_VECTOR2)
+	var parsed: Dictionary = Value.from_json(raw, TYPE_VECTOR2)
 	if parsed.has("_error"):
 		return rt.err(str(parsed._error))
 	return parsed.value
@@ -513,7 +513,7 @@ func _point(p: Dictionary, key: String) -> Variant:
 
 ## The center of the first visible Control that shows `text`, or an error.
 func _text_center(text: Variant) -> Variant:
-	var hits := Controls.controls_with_text(rt.get_tree(), str(text))
+	var hits: Array = Controls.controls_with_text(rt.get_tree(), str(text))
 	if hits.is_empty():
 		return rt.err(
 			(
@@ -540,7 +540,7 @@ func _node_center(path: String) -> Variant:
 		var n2: Node2D = n
 		return n2.get_global_transform_with_canvas().origin
 	if n is Node3D:
-		var cam := rt.get_viewport().get_camera_3d()
+		var cam: Camera3D = rt.get_viewport().get_camera_3d()
 		if cam == null:
 			return rt.err("No active Camera3D to project %s onto the screen." % path)
 		return cam.unproject_position((n as Node3D).global_position)

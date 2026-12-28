@@ -25,8 +25,8 @@ const EXAMPLES := {
 ## Godot writes vertical tabs as \v but only reads \u000b. Leave escaped backslashes intact.
 static func parse_message(text: String) -> Variant:
 	if text.contains("\\v"):
-		var parts := text.split("\\\\")
-		for i in parts.size():
+		var parts: PackedStringArray = text.split("\\\\")
+		for i: int in parts.size():
 			parts[i] = parts[i].replace("\\v", "\\u000b")
 		text = "\\\\".join(parts)
 	return JSON.parse_string(text)
@@ -51,7 +51,7 @@ static func to_json(value: Variant) -> Variant:
 ## Structured wire value for results (godot_exec, godot_game call): arrays and dictionaries as
 ## JSON arrays and objects, StringNames and keys as strings, everything else as in to_json.
 static func to_data(value: Variant, depth: int = 0) -> Variant:
-	var t := typeof(value)
+	var t: int = typeof(value)
 	if depth > 8 or t == TYPE_PACKED_BYTE_ARRAY:
 		return to_json(value)
 	if t == TYPE_ARRAY or (t >= TYPE_PACKED_INT32_ARRAY and t < TYPE_MAX):
@@ -63,7 +63,7 @@ static func to_data(value: Variant, depth: int = 0) -> Variant:
 			out.append(to_data(item, depth + 1))
 		return out
 	if t == TYPE_DICTIONARY:
-		var out := {}
+		var out: Dictionary = {}
 		for key: Variant in value:
 			if out.size() >= MAX_ITEMS:
 				out["…"] = "%d more" % (value.size() - MAX_ITEMS)
@@ -80,22 +80,22 @@ static func to_data(value: Variant, depth: int = 0) -> Variant:
 static func to_text(value: Variant) -> String:
 	match typeof(value):
 		TYPE_OBJECT:
-			var text := object_text(value)
+			var text: String = object_text(value)
 			return text if text.begins_with("preload(") or text == "null" else JSON.stringify(text)
 		TYPE_ARRAY:
 			if _contains_object(value):
 				var parts: PackedStringArray = []
-				for item in value:
+				for item: Variant in value:
 					parts.append(to_text(item))
 				return "[" + ", ".join(parts) + "]"
 		TYPE_DICTIONARY:
 			var dict: Dictionary = value
 			if not dict.is_typed():
 				var parts: PackedStringArray = []
-				for key in dict:
+				for key: Variant in dict:
 					parts.append(to_text(key) + ": " + to_text(dict[key]))
 				return "{" + ", ".join(parts) + "}"
-	var text := var_to_str(value)
+	var text: String = var_to_str(value)
 	if text.length() > MAX_TEXT:
 		return text.substr(0, MAX_TEXT) + "…"
 	return text
@@ -113,7 +113,7 @@ static func object_text(obj: Object) -> String:
 		return "<%s>" % obj.get_class()
 	if obj is Node:
 		var node: Node = obj
-		var label := str(node.get_path()) if node.is_inside_tree() else str(node.name)
+		var label: String = str(node.get_path()) if node.is_inside_tree() else str(node.name)
 		var scene_root: Node = null
 		# By name: EditorInterface does not exist in export templates, where this file also runs.
 		if (
@@ -137,25 +137,25 @@ static func from_json(
 	if typeof(raw) == TYPE_ARRAY:
 		var items: Array = []
 		var resources: bool = current is Array and current.get_typed_builtin() == TYPE_OBJECT
-		for item in raw:
-			var parsed := from_json(item, TYPE_OBJECT if resources else TYPE_NIL)
+		for item: Variant in raw:
+			var parsed: Dictionary = from_json(item, TYPE_OBJECT if resources else TYPE_NIL)
 			if parsed.has("_error"):
 				return parsed
 			items.append(parsed.value)
 		value = items
 	elif typeof(raw) == TYPE_DICTIONARY:
-		var dict := {}
+		var dict: Dictionary = {}
 		var key_type: int = current.get_typed_key_builtin() if current is Dictionary else TYPE_NIL
 		var value_type: int = current.get_typed_value_builtin() if current is Dictionary else TYPE_NIL
-		var text_type := value_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
+		var text_type: bool = value_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
 		for key: String in raw:
-			var parsed_key := _parse_key(key, key_type)
+			var parsed_key: Dictionary = _parse_key(key, key_type)
 			if parsed_key.has("_error"):
 				return parsed_key
 			if dict.has(parsed_key.value):
 				return {"_error": "Key %s repeats another key; keep one." % JSON.stringify(key)}
 			var hint: int = value_type if text_type and raw[key] is String else TYPE_NIL
-			var parsed := from_json(raw[key], hint)
+			var parsed: Dictionary = from_json(raw[key], hint)
 			if parsed.has("_error"):
 				return parsed
 			dict[parsed_key.value] = parsed.value
@@ -165,7 +165,7 @@ static func from_json(
 		if hint_type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
 			value = unwrap_text(text)
 		else:
-			var parsed := parse_literal(text, current is Dictionary and current.is_typed())
+			var parsed: Dictionary = parse_literal(text, current is Dictionary and current.is_typed())
 			if parsed.has("_error"):
 				if parsed.has("_resource") and hint_type != TYPE_NIL:
 					return parsed
@@ -191,12 +191,12 @@ static func from_json(
 static func _parse_key(key: String, type: int) -> Dictionary:
 	if type in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
 		return {"value": key}
-	var loaded := _preloaded(key)
+	var loaded: Dictionary = _preloaded(key)
 	if not loaded.is_empty():
 		return loaded
 	if type == TYPE_NIL:
 		return {"value": key}
-	var parsed := from_json(key, type)
+	var parsed: Dictionary = from_json(key, type)
 	if parsed.has("_error"):
 		parsed._error = (
 			"Cannot read key %s as %s; write the dictionary as one string like {%s: …}."
@@ -209,18 +209,18 @@ static func _parse_key(key: String, type: int) -> Dictionary:
 ## (&"x", ^"x", "x", StringName("x"), NodePath("x"), String("x")) gives its content; anything
 ## else is the text as written.
 static func unwrap_text(text: String) -> String:
-	var s := text.strip_edges()
+	var s: String = text.strip_edges()
 	if s.begins_with('&"') or s.begins_with('^"'):
 		s = s.substr(1)
 	else:
-		for ctor in ["StringName(", "NodePath(", "String("]:
+		for ctor: String in ["StringName(", "NodePath(", "String("]:
 			if s.begins_with(ctor) and s.ends_with(")"):
 				s = s.substr(ctor.length(), s.length() - ctor.length() - 1).strip_edges()
 				break
 	if s.length() < 2 or not s.begins_with('"') or not s.ends_with('"'):
 		return text
 	# One string token only: "a" + "b" stays as written.
-	var i := 1
+	var i: int = 1
 	while i < s.length() - 1:
 		if s[i] == "\\":
 			i += 1
@@ -234,8 +234,8 @@ static func unwrap_text(text: String) -> String:
 ## Parses GDScript literal text: constructors, constants, arrays, dictionaries, numbers,
 ## preload("res://…")/load("res://…") and bare res:// or uid:// paths.
 static func parse_literal(text: String, typed_dictionary: bool = false) -> Dictionary:
-	var stripped := text.strip_edges()
-	var loaded := _preloaded(stripped)
+	var stripped: String = text.strip_edges()
+	var loaded: Dictionary = _preloaded(stripped)
 	if not loaded.is_empty():
 		return loaded
 	if stripped.begins_with("res://") or stripped.begins_with("uid://"):
@@ -247,7 +247,7 @@ static func parse_literal(text: String, typed_dictionary: bool = false) -> Dicti
 		if v == null:
 			return {"_error": "Cannot parse %s." % stripped}
 		return {"value": v}
-	var collection := (
+	var collection: bool = (
 		stripped.begins_with("Array[")
 		or stripped.begins_with("Dictionary[")
 		or stripped.begins_with("Packed")
@@ -259,12 +259,12 @@ static func parse_literal(text: String, typed_dictionary: bool = false) -> Dicti
 			if v != null:
 				return {"value": v}
 		# Array[T]([preload(…)]): the target property types the plain list on assignment.
-		var inner := RegEx.create_from_string(
+		var inner: RegExMatch = RegEx.create_from_string(
 			"^(?:Array|Dictionary)\\[[^\\]]*\\]\\(([\\s\\S]*)\\)$"
 		).search(stripped)
 		if inner != null:
 			stripped = inner.get_string(1).strip_edges()
-	var parsed := _evaluate(stripped)
+	var parsed: Dictionary = _evaluate(stripped)
 	if collection and parsed.has("_error") and not parsed.has("_resource"):
 		parsed["_error"] = (
 			str(parsed._error).trim_suffix(".")
@@ -279,14 +279,14 @@ static func parse_literal(text: String, typed_dictionary: bool = false) -> Dicti
 static func _evaluate(stripped: String) -> Dictionary:
 	# preload()/load() inside a dictionary or array literal: Expression knows neither, so each
 	# resource is loaded here and passed in as an input variable.
-	var names := PackedStringArray()
+	var names: PackedStringArray = PackedStringArray()
 	var inputs: Array = []
-	var source := ""
-	var last := 0
-	for found in RegEx.create_from_string('\\b(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)').search_all(
+	var source: String = ""
+	var last: int = 0
+	for found: RegExMatch in RegEx.create_from_string('\\b(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)').search_all(
 		stripped
 	):
-		var loaded := _load_resource(found.get_string(1))
+		var loaded: Dictionary = _load_resource(found.get_string(1))
 		if loaded.has("_error"):
 			return loaded
 		names.append("__mcp_res_%d" % inputs.size())
@@ -295,7 +295,7 @@ static func _evaluate(stripped: String) -> Dictionary:
 		last = found.get_end()
 	source += stripped.substr(last)
 	source = _spell_out_prefixes(source)
-	var expr := Expression.new()
+	var expr: Expression = Expression.new()
 	if expr.parse(source, names) != OK:
 		return {"_error": "Cannot parse %s: %s." % [stripped, expr.get_error_text()]}
 	var result: Variant = expr.execute(inputs, null, false)
@@ -329,7 +329,7 @@ static func convert_to(value: Variant, hint_type: int, current: Variant = null) 
 		}
 	if hint_type == TYPE_ARRAY and typeof(value) == TYPE_ARRAY:
 		return convert_to(value, TYPE_NIL, current)
-	var numeric := [TYPE_INT, TYPE_FLOAT, TYPE_BOOL]
+	var numeric: Array = [TYPE_INT, TYPE_FLOAT, TYPE_BOOL]
 	if hint_type in numeric and not typeof(value) in numeric:
 		return {"_error": "Expected %s, got %s." % [type_string(hint_type), to_text(value)]}
 	var converted: Variant = type_convert(value, hint_type)
@@ -354,10 +354,10 @@ static func convert_to(value: Variant, hint_type: int, current: Variant = null) 
 ## `items` as an array typed like `like`. Godot turns a mismatch into an empty array (and logs an
 ## error), so every element is checked first and the first that does not fit is named.
 static func typed_array(items: Array, like: Array) -> Dictionary:
-	var builtin := like.get_typed_builtin()
-	var cls := like.get_typed_class_name()
+	var builtin: int = like.get_typed_builtin()
+	var cls: StringName = like.get_typed_class_name()
 	var script: Variant = like.get_typed_script()
-	for i in items.size():
+	for i: int in items.size():
 		var item: Variant = items[i]
 		if not _fits(item, builtin, cls, script):
 			return {
@@ -377,8 +377,8 @@ static func _fits(item: Variant, builtin: int, cls: StringName, script: Variant)
 			and (cls.is_empty() or (item as Object).is_class(cls))
 			and (not script is Script or _extends_script(item, script))
 		)
-	var numeric := [TYPE_INT, TYPE_FLOAT]
-	var texts := [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
+	var numeric: Array = [TYPE_INT, TYPE_FLOAT]
+	var texts: Array = [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]
 	return (
 		builtin == TYPE_NIL or typeof(item) == builtin
 		or (builtin in numeric and typeof(item) in numeric)
@@ -387,13 +387,13 @@ static func _fits(item: Variant, builtin: int, cls: StringName, script: Variant)
 
 
 static func _typed_dictionary(items: Dictionary, like: Dictionary) -> Dictionary:
-	var kt := like.get_typed_key_builtin()
-	var kc := like.get_typed_key_class_name()
+	var kt: int = like.get_typed_key_builtin()
+	var kc: StringName = like.get_typed_key_class_name()
 	var ks: Variant = like.get_typed_key_script()
-	var vt := like.get_typed_value_builtin()
-	var vc := like.get_typed_value_class_name()
+	var vt: int = like.get_typed_value_builtin()
+	var vc: StringName = like.get_typed_value_class_name()
 	var vs: Variant = like.get_typed_value_script()
-	for key in items:
+	for key: Variant in items:
 		if not _fits(key, kt, kc, ks):
 			return {"_error": "Key %s does not fit %s." % [to_text(key), _type_text(kt, kc, ks)]}
 		if not _fits(items[key], vt, vc, vs):
@@ -401,7 +401,7 @@ static func _typed_dictionary(items: Dictionary, like: Dictionary) -> Dictionary
 				"_error": "Value %s for key %s does not fit %s."
 				% [to_text(items[key]).trim_suffix(".0"), to_text(key), _type_text(vt, vc, vs)],
 			}
-	var typed := Dictionary(items, kt, kc, ks, vt, vc, vs)
+	var typed: Dictionary = Dictionary(items, kt, kc, ks, vt, vc, vs)
 	if typed.size() != items.size():
 		return {"_error": "Check dictionary key and value types; conversion would lose entries."}
 	return {"value": typed}
@@ -409,7 +409,7 @@ static func _typed_dictionary(items: Dictionary, like: Dictionary) -> Dictionary
 
 ## Parses a value for a property of `obj`, using the property's type, enum names and current value.
 static func for_property(obj: Object, property: String, raw: Variant) -> Dictionary:
-	var info := property_info(obj, property)
+	var info: Dictionary = property_info(obj, property)
 	if info.is_empty():
 		return from_json(raw)
 	var hint_type: int = info.type
@@ -426,10 +426,10 @@ static func for_property(obj: Object, property: String, raw: Variant) -> Diction
 		named = Enums.enum_value(info.hint_string, raw, flags)
 	if named != null:
 		return {"value": named}
-	var parsed := from_json(raw, hint_type)
-	var names := Enums.enum_names(info)
+	var parsed: Dictionary = from_json(raw, hint_type)
+	var names: PackedStringArray = Enums.enum_names(info)
 	if parsed.has("_error") and not names.is_empty():
-		var kind := "" if not Enums.enum_class(info).is_empty() else " (or their constant names)"
+		var kind: String = "" if not Enums.enum_class(info).is_empty() else " (or their constant names)"
 		return {
 			"_error":
 			(
@@ -441,7 +441,7 @@ static func for_property(obj: Object, property: String, raw: Variant) -> Diction
 
 
 static func property_info(obj: Object, property: String) -> Dictionary:
-	for info in obj.get_property_list():
+	for info: Dictionary in obj.get_property_list():
 		if info.name == property:
 			return info
 	return {}
@@ -456,12 +456,12 @@ static func _contains_object(arr: Array) -> bool:
 
 ## Expression knows neither &"…" nor ^"…": they become StringName("…") and NodePath("…").
 static func _spell_out_prefixes(source: String) -> String:
-	var out := ""
-	var i := 0
-	var in_string := false
-	var closes := ""
+	var out: String = ""
+	var i: int = 0
+	var in_string: bool = false
+	var closes: String = ""
 	while i < source.length():
-		var c := source[i]
+		var c: String = source[i]
 		if in_string:
 			out += c
 			if c == "\\" and i + 1 < source.length():
@@ -485,15 +485,15 @@ static func _spell_out_prefixes(source: String) -> String:
 
 ## The resource of text that is one preload("…") or load("…"), or {} for any other text.
 static func _preloaded(text: String) -> Dictionary:
-	var load_re := RegEx.create_from_string('^(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)$')
-	var m := load_re.search(text)
+	var load_re: RegEx = RegEx.create_from_string('^(?:pre)?load\\(\\s*"([^"]+)"\\s*\\)$')
+	var m: RegExMatch = load_re.search(text)
 	return {} if m == null else _load_resource(m.get_string(1))
 
 
 static func _load_resource(path: String) -> Dictionary:
 	if not ResourceLoader.exists(path):
 		return {"_error": "Resource %s does not exist." % path, "_resource": path}
-	var res := load(path)
+	var res: Resource = load(path)
 	if res == null:
 		return {"_error": "Resource %s failed to load." % path, "_resource": path}
 	return {"value": res}
@@ -511,7 +511,7 @@ static func _extends_script(obj: Object, script: Script) -> bool:
 static func _type_text(builtin: int, cls: StringName, script: Variant) -> String:
 	if builtin != TYPE_OBJECT:
 		return type_string(builtin)
-	var name := (script as Script).get_global_name() if script is Script else &""
+	var name: StringName = (script as Script).get_global_name() if script is Script else &""
 	return cls if name.is_empty() else name
 
 

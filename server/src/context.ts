@@ -6,6 +6,7 @@ import type { DebugState } from "./dap/debugger.ts";
 import { EditorClient } from "./editor/client.ts";
 import { Session } from "./editor/session.ts";
 import { fail } from "./errors.ts";
+import { listed } from "./project/fs_helpers.ts";
 import { Runs } from "./game/runs.ts";
 import type { LspState } from "./lsp/connect.ts";
 import type { ObjectSnapshot } from "./perf/analyze.ts";
@@ -20,6 +21,8 @@ import { touchSidecarOwners } from "./project/uids.ts";
 
 /** The tool call being handled: the client's cancel signal and progress reporting (if it asked). */
 export interface CallScope {
+  /** Tool and action, for calls that name it. */
+  name?: string;
   usedEditor?: boolean;
   /** What the agent must know although the call succeeded, added to its result. */
   warnings: string[];
@@ -39,6 +42,8 @@ interface AreaServices {
   blockedRuns?: Set<string>;
   recordingName?: string;
   perf?: Map<string, Map<string, ObjectSnapshot>>;
+  /** Scene an edit has just opened in a tab; "" once the agent was told how to close such tabs. */
+  openedTab?: string;
 }
 
 /** Everything a tool handler needs for the lifetime of the client connection. */
@@ -84,6 +89,7 @@ export class Ctx {
     this.editor.onEvent = (event, data) => {
       if (event === "paused") this.paused = true;
       if (event === "resumed") this.paused = false;
+      if (event === "tab_opened") this.areas.openedTab ??= String(data.scene);
       this.runs.onEditorEvent(event, data);
     };
     this.editor.onCall = (method) => {
@@ -142,8 +148,10 @@ export class Ctx {
       files.beforeWrite = async (resPath) => {
         await this.blockDirtyOpenScene(resPath);
         await this.blockUnsavedScript(resPath);
-        if (/\.(tres|res)$/.test(resPath) && (await this.unsavedResources()).includes(resPath))
-          fail(`${resPath} has unsaved resource edits in the editor; save or undo them first.`);
+        if (/\.(tres|res)$/i.test(resPath) && (await this.unsavedResources([resPath])).includes(resPath))
+          fail(
+            `${resPath} has unsaved changes in the editor; save or undo them there first, and ask the developer if they are not yours.`,
+          );
       };
       files.afterWrite = async (paths, reverting) => {
         const written = paths.filter((p) => p.startsWith("res://")).map((p) => this.project.abs(p));
@@ -169,8 +177,12 @@ export class Ctx {
         }
         // The files are written either way; the editor also notices them when it next scans.
         await this.editor
-          .call("files.changed", { paths })
+          .call<{ outdated?: string[] }>("files.changed", { paths })
+          .then((reply) => warnOutdated(reply.outdated))
           .catch((error: Error) => log(`files.changed: ${error.message}`));
+      };
+      files.beforeScripts = async (paths) => {
+        if (this.editor.running) await this.editor.call("files.check_script_write", { paths });
       };
       files.settle = async () => {
         if (this.editor.connected)
@@ -178,7 +190,7 @@ export class Ctx {
       };
       files.unsavedScenes = () => this.unsavedScenes();
       files.unsavedScripts = () => this.unsavedScripts();
-      files.unsavedResources = () => this.unsavedResources();
+      files.unsavedResources = (paths) => this.unsavedResources(paths);
       files.seen = (absPaths) => {
         this.diskTimes.seen(absPaths);
         for (const abs of absPaths) this.session.known.add(this.project.res(abs));
@@ -230,7 +242,7 @@ export class Ctx {
 
   /** Open scenes with unsaved changes are edited live in the editor, never on disk. */
   private async blockDirtyOpenScene(resPath: string): Promise<void> {
-    if (!/\.(tscn|scn)$/.test(resPath)) return;
+    if (!/\.(tscn|scn)$/i.test(resPath)) return;
     if ((await this.unsavedScenes()).includes(resPath)) {
       fail(
         `${resPath} is open in the editor with unsaved changes; edit it with godot_node/godot_scene (live), or save it first.`,
@@ -240,15 +252,16 @@ export class Ctx {
 
   /** A script with unsaved changes in the script editor would overwrite a server write when saved there. */
   private async blockUnsavedScript(resPath: string): Promise<void> {
-    if (resPath.endsWith(".gd") && (await this.unsavedScripts()).includes(resPath)) {
+    if (/\.gd$/i.test(resPath) && (await this.unsavedScripts()).includes(resPath)) {
       fail(
         `${resPath} has unsaved changes in the script editor, which would overwrite this write when saved; ask the developer to save or discard them, then retry.`,
       );
     }
   }
 
-  async unsavedResources(): Promise<string[]> {
-    return this.editor.running ? this.editor.call<string[]>("resource.unsaved") : [];
+  /** Resources with unsaved MCP edits, and those of `paths` that may hold a change made outside MCP. */
+  async unsavedResources(paths: string[] = []): Promise<string[]> {
+    return this.editor.running ? this.editor.call<string[]>("resource.unsaved", { paths }) : [];
   }
 
   private async unsavedScripts(): Promise<string[]> {
@@ -304,6 +317,14 @@ export class Ctx {
     this.areas = {};
     this._diskTimes = undefined;
   }
+}
+
+/** Tells the agent, once per call, that the open editor still has old versions of these scripts loaded. */
+export function warnOutdated(paths: string[] | undefined): void {
+  const warnings = callScope.getStore()?.warnings;
+  if (!paths?.length || !warnings) return;
+  const text = `The open editor still runs the old version of ${listed(paths)}; finish your script changes, then run godot_editor {action: "restart"} before other editor calls.`;
+  if (!warnings.some((w) => w.startsWith("The open editor still runs"))) warnings.push(text);
 }
 
 export function log(message: string): void {

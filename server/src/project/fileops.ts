@@ -415,19 +415,29 @@ export async function restore(ctx: Ctx, paths: string[]): Promise<Record<string,
   };
 }
 
-export function usages(ctx: Ctx, path: string): Record<string, unknown> {
+export function usages(ctx: Ctx, paths: string[]): Record<string, unknown> {
   const index = new ProjectIndex(ctx.project);
-  const target = path.startsWith("uid://") ? index.resolve(path) : ctx.project.normalize(path).replace(/\/$/, "");
-  if (!target) fail(`No file has ${path}; run godot_uid {action: "check"}.`);
-  if (!index.exists(target)) fail(`${target} does not exist.`);
-  const folder = statSync(ctx.project.abs(target)).isDirectory();
-  const refs = index.usages(folder ? `${target}/` : target);
-  const groups = groupRefs(refs, folder ? undefined : target);
-  return {
-    path: folder ? `${target}/` : target,
-    ...(folder ? {} : { uid: index.pathToUid.get(target) ?? null }),
-    used_by: usesObject(groups, 100),
-    ...(groups.size > 100 ? { files: groups.size } : {}),
-    total: refs.length,
-  };
+  const targets = new Set(
+    paths.map((path) => {
+      const target = path.startsWith("uid://") ? index.resolve(path) : ctx.project.normalize(path).replace(/\/$/, "");
+      return target || fail(`No file has ${path}; run godot_uid {action: "check"}.`);
+    }),
+  );
+  const gone = [...targets].filter((target) => !index.exists(target));
+  if (gone.length) fail(`${listed(gone)} ${gone.length === 1 ? "does" : "do"} not exist.`);
+  // Several long lists would make the answer too large.
+  const cap = targets.size === 1 ? 100 : 20;
+  const found = [...targets].map((target) => {
+    const folder = statSync(ctx.project.abs(target)).isDirectory();
+    const refs = index.usages(folder ? `${target}/` : target);
+    const groups = groupRefs(refs, folder ? undefined : target);
+    return {
+      path: folder ? `${target}/` : target,
+      ...(folder ? {} : { uid: index.pathToUid.get(target) ?? null }),
+      used_by: usesObject(groups, cap),
+      ...(groups.size > cap ? { files: groups.size } : {}),
+      total: refs.length,
+    };
+  });
+  return found.length === 1 ? found[0]! : { usages: found };
 }

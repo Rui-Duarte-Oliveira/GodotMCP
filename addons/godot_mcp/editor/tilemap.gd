@@ -27,16 +27,16 @@ func get_cells(p: Dictionary) -> Variant:
 	if ctx.is_err(area):
 		return area
 	var cells: Array = []
-	for c in layer.get_used_cells():
+	for c: Vector2i in layer.get_used_cells():
 		if area == null or area.has_point(c):
 			cells.append(c)
 	cells.sort_custom(
 		func(a: Vector2i, b: Vector2i) -> bool: return a.y < b.y or a.y == b.y and a.x < b.x
 	)
-	var offset := int(p.get("offset", 0))
-	var limit := int(p.get("limit", 500))
+	var offset: int = int(p.get("offset", 0))
+	var limit: int = int(p.get("limit", 500))
 	var out: Array = []
-	for c in cells.slice(offset, offset + limit):
+	for c: Vector2i in cells.slice(offset, offset + limit):
 		var ac: Vector2i = layer.get_cell_atlas_coords(c)
 		out.append(
 			[c.x, c.y, layer.get_cell_source_id(c), ac.x, ac.y, layer.get_cell_alternative_tile(c)]
@@ -61,20 +61,20 @@ func set_cells(p: Dictionary) -> Variant:
 		layer,
 		"set %d cells" % cells.size(),
 		func() -> void:
-			for c in cells:
+			for c: Vector2i in cells:
 				layer.set_cell(c, t.source, t.tile, t.alt)
 	)
 
 
 ## The same rows get_cells returns. Validate them all before touching the layer.
 func _set_rows(layer: TileMapLayer, rows: Array) -> Variant:
-	var tiles := {}
+	var tiles: Dictionary = {}
 	for row: Variant in rows:
 		if not row is Array or row.size() != 6 or not row.all(_integer):
 			return ctx.err("Pass [x, y, source, atlas_x, atlas_y, alt] integers for every cell.")
-		var key := Vector4i(row[2], row[3], row[4], row[5])
+		var key: Vector4i = Vector4i(row[2], row[3], row[4], row[5])
 		if not tiles.has(key):
-			var tile := {"source": key.x, "tile": [key.y, key.z], "alt": key.w}
+			var tile: Dictionary = {"source": key.x, "tile": [key.y, key.z], "alt": key.w}
 			var ref: Variant = _tile_ref(layer, tile)
 			if ctx.is_err(ref):
 				return ref
@@ -84,7 +84,7 @@ func _set_rows(layer: TileMapLayer, rows: Array) -> Variant:
 		"set %d cells" % rows.size(),
 		func() -> void:
 			for row: Array in rows:
-				var at := Vector2i(row[0], row[1])
+				var at: Vector2i = Vector2i(row[0], row[1])
 				layer.set_cell(at, int(row[2]), Vector2i(row[3], row[4]), int(row[5]))
 	)
 
@@ -102,7 +102,7 @@ func erase(p: Dictionary) -> Variant:
 		var area: Variant = _rect(p)
 		if ctx.is_err(area):
 			return area
-		for c in layer.get_used_cells():
+		for c: Vector2i in layer.get_used_cells():
 			if area.has_point(c):
 				cells.append(c)
 	else:
@@ -114,7 +114,7 @@ func erase(p: Dictionary) -> Variant:
 		layer,
 		"erase %d cells" % cells.size(),
 		func() -> void:
-			for c in cells:
+			for c: Vector2i in cells:
 				layer.erase_cell(c)
 	)
 
@@ -135,8 +135,8 @@ func fill(p: Dictionary) -> Variant:
 		layer,
 		"fill %s" % area,
 		func() -> void:
-			for y in range(area.position.y, area.end.y):
-				for x in range(area.position.x, area.end.x):
+			for y: int in range(area.position.y, area.end.y):
+				for x: int in range(area.position.x, area.end.x):
 					layer.set_cell(Vector2i(x, y), t.source, t.tile, t.alt)
 	)
 
@@ -165,8 +165,8 @@ func pattern(p: Dictionary) -> Variant:
 		if ctx.is_err(area):
 			return area
 		var coords: Array[Vector2i] = []
-		for y in range(area.position.y, area.end.y):
-			for x in range(area.position.x, area.end.x):
+		for y: int in range(area.position.y, area.end.y):
+			for x: int in range(area.position.x, area.end.x):
 				coords.append(Vector2i(x, y))
 		pat = layer.get_pattern(coords)
 	if pat.is_empty():
@@ -184,8 +184,8 @@ func terrain(p: Dictionary) -> Variant:
 	if ctx.is_err(cells):
 		return cells
 	var ts: TileSet = layer.tile_set
-	var set_i := int(p.get("terrain_set", 0))
-	var ter := int(p.get("terrain", 0))
+	var set_i: int = int(p.get("terrain_set", 0))
+	var ter: int = int(p.get("terrain", 0))
 	if (
 		set_i < 0
 		or set_i >= ts.get_terrain_sets_count()
@@ -216,11 +216,11 @@ func _edit_cells(layer: TileMapLayer, what: String, change: Callable) -> Variant
 	change.call()
 	var after: PackedByteArray = layer.tile_map_data
 	layer.tile_map_data = before
-	var ur := ctx.begin("%s on %s" % [what, layer.name], layer)
+	var ur: EditorUndoRedoManager = ctx.begin("%s on %s" % [what, layer.name], layer)
 	ur.add_do_property(layer, "tile_map_data", after)
 	ur.add_undo_property(layer, "tile_map_data", before)
 	ctx.commit(ctx.current_scene_path())
-	var root := EditorInterface.get_edited_scene_root()
+	var root: Node = EditorInterface.get_edited_scene_root()
 	return {
 		"changed": ["%s:cells" % ctx.rel(root, layer)],
 		"cells": layer.get_used_cells().size(),
@@ -233,7 +233,7 @@ func _layer(p: Dictionary) -> Variant:
 	if ctx.is_err(n):
 		return n
 	if not n is TileMapLayer:
-		var message := (
+		var message: String = (
 			"%s is a %s; cells are edited on TileMapLayer nodes (convert old TileMap nodes in the editor)."
 			% [p.get("node", ""), n.get_class()]
 		)
@@ -245,15 +245,15 @@ func _layer(p: Dictionary) -> Variant:
 
 ## {source, tile, alt} checked against the layer's TileSet.
 func _tile_ref(layer: TileMapLayer, p: Dictionary) -> Variant:
-	var source := int(p.get("source", 0))
+	var source: int = int(p.get("source", 0))
 	var coords: Variant = ctx.vec2i(p.get("tile", "Vector2i(0, 0)"))
 	if ctx.is_err(coords):
 		return coords
-	var alt := int(p.get("alt", 0))
+	var alt: int = int(p.get("alt", 0))
 	var ts: TileSet = layer.tile_set
 	if not ts.has_source(source):
 		return ctx.err('TileSet has no source %d; see action "tileset".' % source)
-	var src := ts.get_source(source)
+	var src: TileSetSource = ts.get_source(source)
 	if not src.has_tile(coords) or not src.has_alternative_tile(coords, alt):
 		return ctx.err(
 			(
@@ -268,7 +268,7 @@ func _cells(raw: Variant) -> Variant:
 	if typeof(raw) != TYPE_ARRAY or raw.is_empty():
 		return ctx.err('Pass cells: a list like ["Vector2i(0, 0)", [1, 0]].')
 	var out: Array = []
-	for item in raw:
+	for item: Variant in raw:
 		var v: Variant = ctx.vec2i(item)
 		if ctx.is_err(v):
 			return v

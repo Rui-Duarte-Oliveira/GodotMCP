@@ -3,7 +3,13 @@ extends RefCounted
 ## Script.source_code can already contain unsaved typing. Compare disk with the text
 ## the tab last loaded or saved, even when the editor has since applied that typing.
 
-var _saved := {}
+const CONFLICT := (
+	"%s changed on disk and in the script editor; ask the developer which to keep "
+	+ "(to discard editor edits, use godot_editor script, then dialog with the "
+	+ "reload button and discard: true)."
+)
+
+var _saved: Dictionary = {}
 
 
 func setup(plugin: EditorPlugin) -> void:
@@ -21,14 +27,14 @@ func teardown(plugin: EditorPlugin) -> void:
 
 
 func _tabs() -> Dictionary:
-	var tabs := {}
-	var editor := EditorInterface.get_script_editor()
-	var scripts := editor.get_open_scripts()
-	var editors := editor.get_open_script_editors()
-	for i in mini(scripts.size(), editors.size()):
+	var tabs: Dictionary = {}
+	var editor: ScriptEditor = EditorInterface.get_script_editor()
+	var scripts: Array[Script] = editor.get_open_scripts()
+	var editors: Array[ScriptEditorBase] = editor.get_open_script_editors()
+	for i: int in mini(scripts.size(), editors.size()):
 		if scripts[i] == null or scripts[i].resource_path.is_empty():
 			continue
-		var code := editors[i].get_base_editor() as TextEdit
+		var code: TextEdit = editors[i].get_base_editor() as TextEdit
 		if code != null:
 			tabs[scripts[i].resource_path] = code
 	return tabs
@@ -37,12 +43,12 @@ func _tabs() -> Dictionary:
 func _sync(resource: Resource = null) -> void:
 	if resource != null and not resource is Script:
 		return
-	var current := {}
+	var current: Dictionary = {}
 	for code: TextEdit in _tabs().values():
 		# A reload replaces the text before Godot tags the new version as saved.
 		if not code.text_set.is_connected(_sync):
 			code.text_set.connect(_sync, CONNECT_DEFERRED)
-		var id := code.get_instance_id()
+		var id: int = code.get_instance_id()
 		if code.get_version() == code.get_saved_version():
 			current[id] = code.text.sha256_text()
 		elif _saved.has(id):
@@ -51,7 +57,7 @@ func _sync(resource: Resource = null) -> void:
 
 
 func unsaved() -> Array:
-	var tabs := _tabs()
+	var tabs: Dictionary = _tabs()
 	return tabs.keys().filter(
 		func(path: String) -> bool:
 			var code: TextEdit = tabs[path]
@@ -61,7 +67,7 @@ func unsaved() -> Array:
 
 func conflicts() -> Array:
 	var paths: Array = []
-	var tabs := _tabs()
+	var tabs: Dictionary = _tabs()
 	for path: String in tabs:
 		var code: TextEdit = tabs[path]
 		if path.contains("::") or code.get_version() == code.get_saved_version():
@@ -69,7 +75,7 @@ func conflicts() -> Array:
 		if not FileAccess.file_exists(path):
 			paths.append(path)
 			continue
-		var disk := FileAccess.get_file_as_string(path).replace("\r\n", "\n")
+		var disk: String = FileAccess.get_file_as_string(path).replace("\r\n", "\n")
 		if disk != code.text and disk.sha256_text() != _saved.get(code.get_instance_id()):
 			paths.append(path)
 	return paths

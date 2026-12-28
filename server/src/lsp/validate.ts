@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
-import type { Ctx } from "../context.ts";
+import { type Ctx, warnOutdated } from "../context.ts";
 import { fail } from "../errors.ts";
 import { runToEnd } from "../procs.ts";
 import { changedReach } from "../project/deps.ts";
 import { globMatch, globRegex } from "../project/scan.ts";
-import { languageServer, lspSource, scriptClasses, syncFiles } from "./connect.ts";
+import { NULL_CHECKER, storedNulls } from "./nulls.ts";
+import { checking, languageServer, lspSource, scriptClasses, syncFiles } from "./connect.ts";
 import { projectFiles } from "./walk.ts";
 
 /** One problem: `res://file.gd:6:13 message`. */
@@ -33,20 +34,27 @@ export interface ScriptCheck {
   reloaded: string[];
   /** Scripts with both unsaved editor changes and changes on disk. */
   conflicts: string[];
+  /** Loaded scripts that only an editor restart brings in line with the disk. */
+  outdated?: string[];
   failed?: string[];
   script_errors?: string[];
 }
 
 /** Parse and type-check scripts through the language server (honours the project's warning levels). */
-export async function checkScripts(ctx: Ctx, paths: string[]): Promise<ScriptCheck> {
+export function checkScripts(ctx: Ctx, paths: string[]): Promise<ScriptCheck> {
+  return checking(ctx, () => check(ctx, paths));
+}
+
+async function check(ctx: Ctx, paths: string[]): Promise<ScriptCheck> {
   const client = await languageServer(ctx);
   let fromEditor: Partial<ScriptCheck> = {};
   if (lspSource(ctx) === "editor") {
     // The editor checks against its loaded scripts and class list; bring both in line with the disk.
     fromEditor = await ctx.editor.call<typeof fromEditor>("files.refresh", { classes: scriptClasses(ctx) }, 30000);
+    warnOutdated(fromEditor.outdated);
   }
   const skipped = new Map<string, string>();
-  const result = await syncFiles(ctx, client, paths, true, skipped);
+  const result = await syncFiles(client, paths, true, skipped);
   const out: Problem[] = [...skipped].map(([abs, reason]) => ({
     file: ctx.project.res(abs),
     line: 1,
@@ -124,9 +132,10 @@ export async function checkLoad(ctx: Ctx, resources: string[], shaders: string[]
     JSON.stringify({
       resources: resources.map((p) => ctx.project.res(p)),
       shaders: shaders.map((p) => ctx.project.res(p)),
+      nulls: Object.fromEntries(resources.map((p) => [ctx.project.res(p), storedNulls(p)])),
     }),
   );
-  writeFileSync(script, CHECKER);
+  writeFileSync(script, CHECKER + NULL_CHECKER);
   const args = ["--headless", "--path", ctx.project.root, "-s", script, "--", listFile];
   const run = await runToEnd(ctx.godotBin(), args, {
     cwd: ctx.project.root,
@@ -168,7 +177,7 @@ export function parseCheckerOutput(stderr: string): Problem[] {
     const line = lines[i]!.trimEnd();
     // Anything after the end marker is the checker's own shutdown (leaked resources at exit).
     if (line === "@@MCP-END") break;
-    const section = /^@@MCP (\S+)$/.exec(line);
+    const section = /^@@MCP (.+)$/.exec(line);
     if (section) {
       current = section[1]!;
       continue;
@@ -189,7 +198,7 @@ export function parseCheckerOutput(stderr: string): Problem[] {
     if (!m) continue;
     let message = m[2]!;
     if (/^Shader compilation failed\.?$/.test(message) && out.some((p) => p.file === current)) continue;
-    const pos = /^(res:\/\/[^:\s]+):(\d+) - (.+)$/.exec(message);
+    const pos = /^(res:\/\/[^:]+):(\d+) - (.+)$/.exec(message);
     if (pos) {
       add({ file: pos[1]!, line: Number(pos[2]), message: pos[3]!, error: m[1] !== "WARNING" });
       continue;
@@ -226,7 +235,7 @@ export function targets(ctx: Ctx, kind: Kind, scope: Scope = {}): string[] {
   const all = projectFiles(ctx.project.root, exts);
   if (scope.path === undefined && !scope.session) return all;
   const picked = new Set<string>();
-  const ofKind = (abs: string) => exts.some((e) => abs.endsWith(e));
+  const ofKind = (abs: string) => exts.some((e) => abs.toLowerCase().endsWith(e));
   if (scope.session) {
     for (const res of ctx.session.written) {
       const abs = res.startsWith("res://") ? ctx.project.abs(res) : "";
@@ -369,7 +378,7 @@ export function changes(ctx: Ctx, checked: string[], problems: Problem[]): Recor
 /**
  * Headless checker: loads each resource and compiles each shader, printing a marker before each.
  * Scenes are also checked for properties their nodes' scripts no longer declare, and for connections
- * to methods that do not exist.
+ * to methods that do not exist. It ends with NULL_CHECKER.
  */
 const CHECKER = `extends SceneTree
 # Written by Godot MCP (godot_validate). Fully typed so strict warning settings accept it.
@@ -385,13 +394,16 @@ func _run() -> void:
 	var lists: Dictionary = data if data is Dictionary else {}
 	var resources: Array = lists.get("resources", [])
 	var shaders: Array = lists.get("shaders", [])
+	var nulls: Dictionary = lists.get("nulls", {})
 	for item: Variant in resources:
 		var path: String = str(item)
 		printerr("@@MCP ", path)
 		var res: Resource = ResourceLoader.load(path)
 		if res == null:
 			printerr("ERROR: Failed to load ", path, ".")
-		elif res is PackedScene:
+			continue
+		_check_nulls(path, res, nulls.get(path, []))
+		if res is PackedScene:
 			_check_stale(res as PackedScene)
 			_check_connections((res as PackedScene).get_state())
 	for item: Variant in shaders:
@@ -432,6 +444,8 @@ func _check_stale(scene: PackedScene) -> void:
 			owner_name = script.resource_path
 		for j: int in state.get_node_property_count(i):
 			var prop: String = state.get_node_property_name(i, j)
+			if state.get_node_property_value(i, j) == null:
+				_warn_null(str("node ", state.get_node_path(i), " "), script, prop)
 			if prop == "script" or prop.contains("/") or declared.has(prop):
 				continue
 			printerr(

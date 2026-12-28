@@ -16,14 +16,14 @@ func methods() -> Dictionary:
 
 
 func connect_signal(p: Dictionary) -> Variant:
-	var e := _ends(p)
+	var e: Array = _ends(p)
 	if e.size() == 1:
 		return e[0]
 	var root: Node = e[0]
 	var source: Node = e[1]
 	var target: Node = e[2]
-	var sig := str(p.get("name", ""))
-	var method := str(p.get("method", ""))
+	var sig: String = str(p.get("name", ""))
+	var method: String = str(p.get("method", ""))
 	if not target.has_method(method):
 		return ctx.err(
 			(
@@ -31,11 +31,11 @@ func connect_signal(p: Dictionary) -> Variant:
 				% [ctx.rel(root, target), method, method]
 			)
 		)
-	var callable := Callable(target, method)
+	var callable: Callable = Callable(target, method)
 	if source.is_connected(sig, callable):
 		return ctx.err("%s is already connected." % _label(root, source, sig, target, method))
-	var label := _label(root, source, sig, target, method)
-	var ur := ctx.begin("connect " + label, root)
+	var label: String = _label(root, source, sig, target, method)
+	var ur: EditorUndoRedoManager = ctx.begin("connect " + label, root)
 	ur.add_do_method(source, "connect", sig, callable, CONNECT_PERSIST)
 	ur.add_undo_method(source, "disconnect", sig, callable)
 	ctx.commit(root.scene_file_path)
@@ -43,19 +43,19 @@ func connect_signal(p: Dictionary) -> Variant:
 
 
 func disconnect_signal(p: Dictionary) -> Variant:
-	var e := _ends(p)
+	var e: Array = _ends(p)
 	if e.size() == 1:
 		return e[0]
 	var root: Node = e[0]
 	var source: Node = e[1]
 	var target: Node = e[2]
-	var sig := str(p.get("name", ""))
-	var method := str(p.get("method", ""))
-	var label := _label(root, source, sig, target, method)
-	for c in source.get_signal_connection_list(sig):
+	var sig: String = str(p.get("name", ""))
+	var method: String = str(p.get("method", ""))
+	var label: String = _label(root, source, sig, target, method)
+	for c: Dictionary in source.get_signal_connection_list(sig):
 		var callable: Callable = c.callable
 		if callable.get_object() == target and callable.get_method() == method:
-			var ur := ctx.begin("disconnect " + label, root)
+			var ur: EditorUndoRedoManager = ctx.begin("disconnect " + label, root)
 			ur.add_do_method(source, "disconnect", sig, callable)
 			ur.add_undo_method(source, "connect", sig, callable, int(c.flags))
 			ctx.commit(root.scene_file_path)
@@ -76,19 +76,19 @@ func list(p: Dictionary) -> Variant:
 		if ctx.is_err(picked):
 			return picked
 		only = picked
-	var deep := bool(p.get("deep", false))
-	var limit := int(p.get("limit", 100))
-	var offset := int(p.get("offset", 0))
-	var states := {}
+	var deep: bool = bool(p.get("deep", false))
+	var limit: int = int(p.get("limit", 100))
+	var offset: int = int(p.get("offset", 0))
+	var states: Dictionary = {}
 	var rows: Array = []
-	var total := 0
+	var total: int = 0
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
-		for i in range(n.get_child_count() - 1, -1, -1):
+		for i: int in range(n.get_child_count() - 1, -1, -1):
 			stack.append(n.get_child(i))
-		for info in n.get_signal_list():
-			for c in n.get_signal_connection_list(info.name):
+		for info: Dictionary in n.get_signal_list():
+			for c: Dictionary in n.get_signal_connection_list(info.name):
 				if not int(c.flags) & CONNECT_PERSIST:
 					continue
 				var target: Object = (c.callable as Callable).get_object()
@@ -103,18 +103,18 @@ func list(p: Dictionary) -> Variant:
 					and not _touches(only, target, deep)
 				):
 					continue
-				var method := (c.callable as Callable).get_method()
+				var method: StringName = (c.callable as Callable).get_method()
 				if _saved_elsewhere(root, n, info.name, target, method, states):
 					continue
 				total += 1
 				if total > offset and rows.size() < limit:
-					var row := _label(root, n, info.name, target, method)
+					var row: String = _label(root, n, info.name, target, method)
 					if int(c.flags) & CONNECT_DEFERRED:
 						row += " (deferred)"
 					if int(c.flags) & CONNECT_ONE_SHOT:
 						row += " (one_shot)"
 					rows.append(row)
-	var out := {"total": total, "connections": rows}
+	var out: Dictionary = {"total": total, "connections": rows}
 	if offset + rows.size() < total:
 		out.next_offset = offset + rows.size()
 	return out
@@ -131,15 +131,15 @@ func _ends(p: Dictionary) -> Array:
 	var target: Variant = ctx.node(root, str(p.get("target", "")))
 	if ctx.is_err(target):
 		return [target]
-	var sig := str(p.get("name", ""))
+	var sig: String = str(p.get("name", ""))
 	if not (source as Node).has_signal(sig):
-		var best := ""
-		var best_score := 0.0
-		for info in (source as Node).get_signal_list():
+		var best: String = ""
+		var best_score: float = 0.0
+		for info: Dictionary in (source as Node).get_signal_list():
 			if str(info.name).similarity(sig) > best_score:
 				best_score = str(info.name).similarity(sig)
 				best = info.name
-		var hint := ' Did you mean "%s"?' % best if best_score > 0.5 else ""
+		var hint: String = ' Did you mean "%s"?' % best if best_score > 0.5 else ""
 		return [
 			ctx.err(
 				(
@@ -164,17 +164,17 @@ func _touches(only: Node, n: Node, deep: bool) -> bool:
 func _saved_elsewhere(
 	root: Node, from: Node, sig: String, to: Node, method: String, states: Dictionary
 ) -> bool:
-	var common := from
+	var common: Node = from
 	while common != to and not common.is_ancestor_of(to):
 		common = common.get_parent()
 	if common != root and common.scene_file_path.is_empty():
 		common = common.owner
 	while common != null:
-		var state := _state_of(common, root, states)
-		var from_path := str(common.get_path_to(from))
-		var to_path := str(common.get_path_to(to))
+		var state: SceneState = _state_of(common, root, states)
+		var from_path: String = str(common.get_path_to(from))
+		var to_path: String = str(common.get_path_to(to))
 		while state != null:
-			for i in state.get_connection_count():
+			for i: int in state.get_connection_count():
 				if (
 					str(state.get_connection_source(i)) == from_path
 					and state.get_connection_signal(i) == sig
@@ -191,11 +191,11 @@ func _saved_elsewhere(
 
 ## The saved state an instance comes from; for the scene root, the scene it inherits (if any).
 func _state_of(n: Node, root: Node, states: Dictionary) -> SceneState:
-	var key := ("root:" if n == root else "") + n.scene_file_path
+	var key: String = ("root:" if n == root else "") + n.scene_file_path
 	if not states.has(key):
 		var state: SceneState = null
 		if not n.scene_file_path.is_empty() and ResourceLoader.exists(n.scene_file_path):
-			var packed := load(n.scene_file_path) as PackedScene
+			var packed: PackedScene = load(n.scene_file_path) as PackedScene
 			if packed != null:
 				state = packed.get_state()
 				if n == root:

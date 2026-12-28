@@ -4,10 +4,13 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { saveFiles, savingScenes } from "./saving.ts";
 import type { Ctx } from "../context.ts";
+import { dialogText, type PingReply } from "./client.ts";
 import { fail } from "../errors.ts";
+import { editorChecks } from "../lsp/connect.ts";
 import { projectFiles } from "../lsp/walk.ts";
 import { freePort, runToEnd, type RunResult, spawnTracked, stopChild, untrack } from "../procs.ts";
 import { addonInstalled, installAddon } from "../project/install.ts";
+import { listed } from "../project/fs_helpers.ts";
 import { TYPES } from "../project/scan.ts";
 import { alive, logTail, recordExit } from "./exits.ts";
 
@@ -110,11 +113,14 @@ export async function startEditor(
   // The editor's own output goes to a file, so a crash can be explained after the fact.
   mkdirSync(project.mcpDir, { recursive: true });
   const log = openSync(ctx.editor.logFile, "w");
+  // A server started from a shell that works on project copies can inherit this; the plugin would
+  // then stay idle and never answer.
+  const { GODOT_MCP_WORKER: _worker, ...env } = process.env;
   const child = spawnTracked(ctx.godotBin(), args, {
     detached: !opts.headless,
     stdio: ["ignore", log, log],
     // Godot hides --lsp-port/--dap-port from scripts; the addon reads them from here (code.ports).
-    env: { ...process.env, GODOT_MCP_LSP_PORT: String(lspPort), GODOT_MCP_DAP_PORT: String(dapPort) },
+    env: { ...env, GODOT_MCP_LSP_PORT: String(lspPort), GODOT_MCP_DAP_PORT: String(dapPort) },
   });
   closeSync(log);
   if (child.pid) ctx.editor.startedPid = child.pid;
@@ -158,9 +164,12 @@ export interface StopOptions {
 
 /**
  * Closes the project's editor the way its window's close button does. Unsaved scenes are refused
- * unless saved or discarded. `force` kills an editor that does not answer or does not quit; with
- * `save`, one that answers is not killed over a failed save, which would lose the unsaved edits.
- * While a headless import runs, `force` ends that instead and leaves any editor alone.
+ * unless saved or discarded, and an unsaved change made outside MCP always is: Godot does not tell
+ * which files it touches. So is a stop during a script check of this server that uses the editor,
+ * before anything is saved. `force` kills an editor that does not answer, or that agreed to quit and
+ * then neither quits nor shows a dialog. One that answers without having agreed may hold unsaved
+ * work, so it stays open. While a headless import runs, `force` ends that instead and leaves any
+ * editor alone.
  */
 export async function stopEditor(
   ctx: Ctx,
@@ -174,12 +183,35 @@ export async function stopEditor(
   if (!info) return { stopped: false };
   let saved: string[] = [];
   let killed = false;
-  let asked = false;
+  let agreed = false;
+  let failed: unknown;
   ctx.editor.stoppedPid = info.pid;
-  const answers = async () => Boolean(await ctx.editor.ping(15000));
+  const refuse = (reply: PingReply | undefined) => {
+    if (reply?.unsaved_action)
+      fail(
+        `Unsaved editor change "${reply.unsaved_action}"; ask the developer to save it (saving any scene does) or undo it in the editor.`,
+      );
+    if (reply?.dialogs?.length)
+      fail(
+        `The editor (pid ${info.pid}) stays open because it shows a dialog: ${dialogText(reply.dialogs)}; ask the developer to answer it, or use godot_editor dialog if that lists its buttons, then retry.`,
+      );
+  };
   try {
-    if (!(opts.save && opts.force) || (await answers())) {
+    const answer = await ctx.editor.ping(15000);
+    refuse(answer);
+    if (answer || !opts.force) {
+      const checks = editorChecks(ctx);
+      if (checks.length)
+        fail(
+          `The editor (pid ${info.pid}) stays open because it is checking scripts: ${checks.join(", ")}; retry when that is done.`,
+        );
       try {
+        const outdated = opts.save ? await ctx.editor.call<string[]>("files.outdated") : [];
+        const kept = outdated.length ? [...(await ctx.unsavedScenes()), ...(await ctx.unsavedResources())] : [];
+        if (kept.length)
+          fail(
+            `${listed(kept)} cannot be saved any more because the editor still runs the old version of ${listed(outdated)}; use discard: true instead of save to drop those edits, and ask first if they are not yours.`,
+          );
         // Keep the editor open until the server has verified every write.
         if (opts.save && (await ctx.unsavedScenes()).length) {
           const paths = await ctx.editor.call<string[]>("files.may_save");
@@ -194,7 +226,7 @@ export async function stopEditor(
         if (opts.save) {
           const scripts = await ctx.files.unsavedScripts();
           if (scripts.length) {
-            if (scripts.some((path) => !path.startsWith("res://") || !path.endsWith(".gd") || path.includes("::")))
+            if (scripts.some((path) => !path.startsWith("res://") || !/\.gd$/i.test(path) || path.includes("::")))
               fail("Save embedded or external scripts in the editor before closing it.");
             await ctx.files.viaEditor(
               scripts,
@@ -213,18 +245,33 @@ export async function stopEditor(
             saved.push(...resources);
           }
         }
-        await ctx.editor.call("editor.quit", { discard: !opts.save && opts.discard }, 15000);
-        asked = true;
+        await ctx.editor.call("editor.quit", { discard: !opts.save && opts.discard, force: opts.force }, 15000);
+        agreed = true;
       } catch (error) {
-        if (!opts.force || /^Unsaved /.test((error as Error).message) || (opts.save && (await answers()))) throw error;
+        if (!opts.force) throw error;
+        failed = error;
       }
     }
-    if (!asked || !(await gone(info.pid, 30000))) {
+    // A save prompt can hold up the quit. Killing the editor then would lose what it asks about.
+    let closed = false;
+    for (const deadline = Date.now() + 30000; agreed && !closed && Date.now() < deadline;) {
+      closed = await gone(info.pid, 2000);
+      if (!closed) refuse(await ctx.editor.ping(2500, true));
+    }
+    if (!closed) {
       if (!opts.force) {
         fail(
           `The editor (pid ${info.pid}) is still running after 30 s; check for a save prompt with godot_editor dialog or in the editor.`,
         );
       }
+      // An editor that just refused gets as long to answer as the first check gave it.
+      const last = await ctx.editor.ping(failed ? 15000 : 2500, true);
+      if (last && failed) throw failed;
+      refuse(last);
+      if (last && !agreed)
+        fail(
+          `The editor (pid ${info.pid}) did not answer for a while but answers again, so it was not saved or closed; retry the call.`,
+        );
       killed = true;
       kill(info.pid, "SIGTERM");
       if (!(await gone(info.pid, 5000))) kill(info.pid, "SIGKILL");
@@ -244,8 +291,7 @@ export async function stopEditor(
     stopped: true,
     pid: info.pid,
     ...(saved.length ? { saved } : {}),
-    ...(killed ? { killed } : {}),
-    ...(opts.save && !asked ? { note: "The editor did not answer, so its pending changes were not saved." } : {}),
+    ...(killed ? { killed, note: "The editor was killed, so any changes in it that were not saved are lost." } : {}),
     headless: info.headless ?? false,
   };
 }

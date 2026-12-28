@@ -1,6 +1,5 @@
-# Builds the Linux, Windows and macOS downloads for a version tag (v1.2.3) from this source and publishes
-# them as a GitHub release, with the version's CHANGELOG section as its notes. It runs only in the
-# public GodotMCP repository. Nothing is published unless every build passes.
+# Publish the native archives and MCP bundle only after all three systems can use them.
+# Registry publication runs last so a registry outage can't block the GitHub release.
 name: release
 
 on:
@@ -36,14 +35,57 @@ jobs:
       - run: npm run build
       # Only protocol bytes on stdout, and the same tools/list as the source server.
       - run: node scripts/check-binary.mjs
+      - run: node scripts/check-plugin.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ runner.os }}
           path: dist/godot-mcp-*
           if-no-files-found: error
 
-  publish:
+  bundle:
     needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: node scripts/build-mcpb.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcpb
+          path: |
+            dist/*.mcpb
+            dist/server.json
+          compression-level: 0
+          if-no-files-found: error
+
+  check-bundle:
+    needs: bundle
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: mcpb
+          path: dist
+      - run: node scripts/check-mcpb.mjs
+
+  publish:
+    needs: check-bundle
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,4 +108,22 @@ jobs:
             exit 1
           fi
           node scripts/release-components.mjs >> notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Godot MCP $version" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" dist/godot-mcp-* --repo "$GITHUB_REPOSITORY" --title "Godot MCP $version" --notes-file notes.md
+
+  registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mcpb
+      - name: Publish the listing to the official MCP Registry
+        run: |
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.44/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz
+          echo '960236525986bbca8621766bee374a4c10c991293656c4350490ec87633acc0d  publisher.tar.gz' | sha256sum -c -
+          tar -xzf publisher.tar.gz mcp-publisher
+          ./mcp-publisher validate server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing server.json

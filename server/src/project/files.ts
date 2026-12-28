@@ -74,13 +74,15 @@ export class SafeFiles {
   private temporary = new Map<string, number>();
   /** Hook run before every write or delete; throws to block (used for open dirty scenes). */
   beforeWrite: (resPath: string) => Promise<void> = async () => {};
+  /** Hook run before scripts get a new text or go away; throws while the open editor could lose work over it. */
+  beforeScripts: (resPaths: string[]) => Promise<void> = async () => {};
   /** Hook run after files changed so the editor picks them up. */
   afterWrite: (resPaths: string[], reverting?: boolean) => Promise<void> = async () => {};
   /** Hook run before files are deleted: lets a running editor scan finish writing .uid files. */
   settle: () => Promise<void> = async () => {};
   /** Revert must not replace unsaved work in the editor. */
   unsavedScenes: () => Promise<string[]> = async () => [];
-  unsavedResources: () => Promise<string[]> = async () => [];
+  unsavedResources: (paths: string[]) => Promise<string[]> = async () => [];
   unsavedScripts: () => Promise<string[]> = async () => [];
   /** Hook told about files whose current state the server knows (saved by the editor for it). */
   seen: (absPaths: string[]) => void = () => {};
@@ -217,6 +219,7 @@ export class SafeFiles {
       this.checkWrite(f);
       await this.beforeWrite(this.label(f.abs, f.path));
     }
+    await this.checkScripts(prepared.map((f) => this.label(f.abs, f.path)));
     const manifestPath = join(this.backupDir(), "manifest.json");
     const manifest = existsSync(manifestPath) ? readFileSync(manifestPath) : null;
     const done: Written[] = [];
@@ -352,7 +355,7 @@ export class SafeFiles {
       const unused = new Set<string>();
       for (const f of backups) {
         // Godot can rewrite even clean tabs. Revert must not claim identical files.
-        if ((!reached.has(f.path) || /\.(tscn|scn|gd)$/.test(f.path)) && fileHash(f.abs) === f.hash) {
+        if ((!reached.has(f.path) || /\.(tscn|scn|gd)$/i.test(f.path)) && fileHash(f.abs) === f.hash) {
           if (reached.has(f.path)) this.remember(f.path);
           for (const path of f.added) unused.add(path);
           continue;
@@ -399,6 +402,7 @@ export class SafeFiles {
     const check = () => files.forEach((f) => this.checkUnchanged(f.path, f.abs));
     check();
     for (const f of files) await this.beforeWrite(this.label(f.abs, f.path));
+    await this.checkScripts(files.map((f) => this.label(f.abs, f.path)));
     await this.settle();
     this.backup(targets);
     this.keepDeleted(targets);
@@ -559,6 +563,8 @@ export class SafeFiles {
       this.checkWrite(w, path, abs);
       await this.beforeWrite(this.label(abs, path));
     }
+    // A loaded script follows a move, so only those that also get a new text matter here.
+    await this.checkScripts(writes.map((w) => pairs.find((p) => p.dst === w.abs)?.from ?? w.path));
     this.backup([...ends, ...writes]);
     const renamed: typeof pairs = [];
     const written: typeof writes = [];
@@ -611,12 +617,17 @@ export class SafeFiles {
     await this.afterWrite([...new Set(changed)]);
   }
 
+  private async checkScripts(paths: string[]): Promise<void> {
+    const scripts = paths.filter((path) => /\.gd$/i.test(path));
+    if (scripts.length) await this.beforeScripts(scripts);
+  }
+
   private checkUnchanged(path: string, abs: string, editor = false): void {
     const known = this.hashes.get(abs);
     if (known === undefined) return;
     const current = fileHash(abs) ?? "missing";
     if (current !== known) {
-      if (known === null || (editor && /\.(tres|res)$/.test(path))) {
+      if (known === null || (editor && /\.(tres|res)$/i.test(path))) {
         const reason = known === null ? "differs from disk" : "changed since you read it";
         fail(
           `${path} ${reason}; use godot_resource read {reload: true, discard: true} to keep the file or save {overwrite: true} to keep the editor copy.`,
@@ -724,21 +735,30 @@ export class SafeFiles {
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 1));
   }
 
-  /** Newest session folder on disk, so a new server process can revert an earlier session. */
+  /** Newest session folder on disk, also of another server process. */
   private latestBackup(): string | undefined {
     const root = join(this.project.mcpDir, "backup");
     return existsSync(root) ? readdirSync(root).sort().at(-1) : undefined;
   }
 
   /**
-   * Restores every file backed up in a session (default: the current one). Refuses while one of
+   * Restores every file backed up in a session (default: this process's newest). Refuses while one of
    * them is an open scene with unsaved changes, and, unless `force`, when one changed after the
-   * session last wrote it or is a scene saved with edits the session may not have made (the
+   * session last wrote it or was saved with edits the session may not have made (the
    * developer's work).
    */
   async revert(session?: string, force = false): Promise<{ session: string; restored: string[]; removed: string[] }> {
-    session ??= this.session.active ? this.session.id : (this.session.history.at(-1) ?? this.latestBackup());
-    if (!session) fail("No session has backed up files in this project; nothing to revert.");
+    session ??= this.session.active ? this.session.id : this.session.history.at(-1);
+    if (!session) {
+      const latest = this.latestBackup();
+      if (!latest) fail("No session has backed up files in this project; nothing to revert.");
+      const manifest = join(this.backupDir(latest), "manifest.json");
+      const paths = existsSync(manifest) ? readManifest(manifest).map((e) => e.path) : [];
+      // Another agent may have made it, perhaps while it is still at work.
+      fail(
+        `This connection has changed nothing to revert; if the project's newest session is your work, pass session: "${latest}"${paths.length ? ` (${listed(paths)})` : ""}.`,
+      );
+    }
     const dir = this.backupDir(session);
     const manifestPath = join(dir, "manifest.json");
     if (!existsSync(manifestPath)) {
@@ -751,8 +771,9 @@ export class SafeFiles {
     utimesSync(manifestPath, now, now);
     await this.settle();
     const known = new Set(manifest.map((e) => e.path));
-    const scripts = manifest.some((e) => e.path.endsWith(".gd")) ? await this.unsavedScripts() : [];
-    const resources = manifest.some((e) => /\.(tres|res)$/.test(e.path)) ? await this.unsavedResources() : [];
+    const scripts = manifest.some((e) => /\.gd$/i.test(e.path)) ? await this.unsavedScripts() : [];
+    const files = manifest.map((e) => e.path).filter((path) => /\.(tres|res)$/i.test(path));
+    const resources = files.length ? await this.unsavedResources(files) : [];
     const unsaved = [...(await this.unsavedScenes()), ...scripts, ...resources].filter((path) => known.has(path));
     if (unsaved.length) {
       fail(
@@ -786,6 +807,7 @@ export class SafeFiles {
       fail(
         `The backup of session ${session} no longer holds ${listed(lost.map((e) => e.path))}; restore from git instead. Nothing was reverted.`,
       );
+    await this.checkScripts(manifest.map((e) => e.path));
     const restored: string[] = [];
     const removed: string[] = [];
     for (const [i, entry] of manifest.entries()) {

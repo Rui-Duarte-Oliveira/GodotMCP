@@ -1,0 +1,34 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "godot-mcp",
+  "version": "3.3.3",
+  "description": "Edit scenes, debug GDScript and playtest games in Godot 4.",
+  "author": {
+    "name": "Rui Duarte Pinto Oliveira"
+  },
+  "homepage": "https://github.com/Rui-Duarte-Oliveira/GodotMCP",
+  "repository": "https://github.com/Rui-Duarte-Oliveira/GodotMCP",
+  "license": "Godot MCP Community License 1.0",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Godot MCP",
+        "shortDescription": "Edit scenes, debug GDScript and playtest games in Godot 4.",
+        "developerName": "Rui Duarte Pinto Oliveira",
+        "longDescription": "Requires godot-mcp on PATH. Save your work before an agent starts and wait until it finishes before you change the project again. Company and paid client work require a separate agreement.",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://github.com/Rui-Duarte-Oliveira/GodotMCP",
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/logo.png",
+        "defaultPrompt": [
+          "Check this Godot project and help me set up the Godot MCP addon."
+        ]
+      }
+    }
+  }
+}

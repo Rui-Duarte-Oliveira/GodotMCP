@@ -46,7 +46,7 @@ func fail(message: String) -> void:
 
 
 func _same(a: Variant, b: Variant) -> bool:
-	var numbers := [TYPE_INT, TYPE_FLOAT]
+	var numbers: Array = [TYPE_INT, TYPE_FLOAT]
 	if typeof(a) in numbers and typeof(b) in numbers:
 		return (
 			a == b

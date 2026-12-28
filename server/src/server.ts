@@ -19,7 +19,7 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
     {
       capabilities: { tools: {} },
       instructions:
-        'Godot editor and game tools. Values are GDScript literals ("Vector2(1, 2)"). Node paths are relative to the scene root. Call godot_help {tool, action} for parameters. Change scenes, resources, import settings and project.godot with these tools, never by editing the files as text: Godot rewrites a hand-edited file on its next save, and the open editor does not see it. The developer may be working in the same editor: edits are undoable, and they can pause you.',
+        'Godot editor and game tools. Values are GDScript literals ("Vector2(1, 2)"). Node paths are relative to the scene root. Call godot_help {tool, action} for parameters. Change scenes, resources, import settings and project.godot with these tools, never by editing the files as text: Godot rewrites a hand-edited file on its next save, and the open editor does not see it. Expect to be the only one changing the project while you work: only one agent may write at a time, and writers pass scene. If you meet unsaved work or changes that are not yours, stop and ask the developer. They can pause you. Tell them clearly when you finish.',
     },
   );
   const byName = new Map(tools.map((t) => [t.name, t]));
@@ -39,6 +39,7 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
     if (ctx.session.active) ctx.session.touch();
     const token = request.params._meta?.progressToken;
     const scope = {
+      name: [tool.name, request.params.arguments?.action].filter(Boolean).join(" "),
       usedEditor: false,
       warnings: [] as string[],
       signal: extra.signal,
@@ -68,6 +69,14 @@ export function createServer(ctx: Ctx, tools: Tool[]): Server {
     }
     const cleaned = result.isError ? undefined : ctx.autoCleanup();
     if (cleaned) result.content.push({ type: "text", text: cleaned });
+    const tab = ctx.areas.openedTab;
+    if (tab && !result.isError) {
+      ctx.areas.openedTab = "";
+      result.content.push({
+        type: "text",
+        text: `${tab} is now open in an editor tab; godot_editor {action: "save", scene: "${tab}", close: true} saves it and closes the tab. Later tabs close the same way.`,
+      });
+    }
     for (const warning of scope.warnings) result.content.push({ type: "text", text: `Warning: ${warning}` });
     if (scope.usedEditor && ctx.editor.connected) {
       const ping = await ctx.editor.ping(500, true);

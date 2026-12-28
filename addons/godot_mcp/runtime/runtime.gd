@@ -11,11 +11,11 @@ const DROP_MOUSE := "gui/common/drop_mouse_on_gui_input_disabled"
 const HELLO_WAIT_MS := 8000
 const CRASH_FILE := "res://.godot/mcp/game-crash.log"
 
-var methods := {}
+var methods: Dictionary = {}
 ## {kind, msec} of the newest real (not agent) input event that reached the game window.
-var last_real_input := {}
+var last_real_input: Dictionary = {}
 ## While true (godot_input block), only agent input reaches the game's nodes.
-var block_real_input := false:
+var block_real_input: bool = false:
 	set(on):
 		block_real_input = on
 		# Switching the viewport's input off normally drops mouse focus and hover, which would
@@ -32,16 +32,16 @@ var block_real_input := false:
 		get_tree().root.gui_disable_input = false
 var _modules: Array = []
 var _ws: WebSocketPeer
-var _ws_hello_sent := false
+var _ws_hello_sent: bool = false
 ## Time (msec) after which the hello goes out even without a ready current scene (see _scene_ready).
-var _hello_by := 0
+var _hello_by: int = 0
 var _queue: Array[Dictionary] = []
 ## The request being handled, or empty.
-var _in_flight := {}
+var _in_flight: Dictionary = {}
 ## Instance ids of input events the agent sent, to tell them from the developer's real input.
-var _ours := {}
+var _ours: Dictionary = {}
 ## Presses already down when the agent switches blocking on.
-var _real_down := {}
+var _real_down: Dictionary = {}
 var _drop_mouse: Variant = null
 
 
@@ -52,11 +52,11 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	get_tree().root.window_input.connect(_on_window_input)
 	_load_modules()
-	var url := OS.get_environment("GODOT_MCP_RUNTIME")
+	var url: String = OS.get_environment("GODOT_MCP_RUNTIME")
 	_hello_by = Time.get_ticks_msec() + HELLO_WAIT_MS
 	if not url.is_empty():
 		if OS.get_environment("GODOT_MCP_BACKGROUND") == "1":
-			var win := get_tree().root
+			var win: Window = get_tree().root
 			win.unfocusable = true
 			win.position = Vector2i(-9999, -9999)
 			win.mouse_passthrough = true
@@ -82,11 +82,11 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if _ws != null:
 		_ws.poll()
-		var state := _ws.get_ready_state()
+		var state: WebSocketPeer.State = _ws.get_ready_state()
 		if state == WebSocketPeer.STATE_OPEN:
 			if not _ws_hello_sent and (_has_ready_scene() or Time.get_ticks_msec() > _hello_by):
 				_ws_hello_sent = true
-				var hello := {
+				var hello: Dictionary = {
 					"method": "hello",
 					"params":
 					{
@@ -131,7 +131,7 @@ func inject(ev: InputEvent) -> void:
 func real_input_note(seconds: float) -> String:
 	if last_real_input.is_empty():
 		return ""
-	var ago := (Time.get_ticks_msec() - int(last_real_input.msec)) / 1000.0
+	var ago: float = (Time.get_ticks_msec() - int(last_real_input.msec)) / 1000.0
 	if ago > seconds:
 		return ""
 	return (
@@ -160,7 +160,7 @@ func drawn_frame() -> void:
 	if not DisplayServer.window_can_draw() or not RenderingServer.render_loop_enabled:
 		await get_tree().process_frame
 		return
-	var low := OS.low_processor_usage_mode
+	var low: bool = OS.low_processor_usage_mode
 	OS.low_processor_usage_mode = false
 	await RenderingServer.frame_post_draw
 	OS.low_processor_usage_mode = low
@@ -169,8 +169,8 @@ func drawn_frame() -> void:
 ## Node by path: absolute (/root/Main/X), relative to the current scene (UI/HUD/Score), or "." for
 ## it.
 func find_node(path: String) -> Variant:
-	var tree := get_tree()
-	var scene := tree.current_scene
+	var tree: SceneTree = get_tree()
+	var scene: Node = tree.current_scene
 	if path.is_empty() or path == ".":
 		return scene if scene != null else err("The game has no current scene.")
 	var found: Node = null
@@ -194,13 +194,13 @@ func find_node(path: String) -> Variant:
 ## run _ready (the main scene is added after the autoloads). A game may never set one, so at most
 ## 8 s: the server drops a connection that sends no hello within 10 s.
 func _scene_ready() -> void:
-	var deadline := Time.get_ticks_msec() + HELLO_WAIT_MS
+	var deadline: int = Time.get_ticks_msec() + HELLO_WAIT_MS
 	while not _has_ready_scene() and Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
 
 
 func _has_ready_scene() -> bool:
-	var scene := get_tree().current_scene
+	var scene: Node = get_tree().current_scene
 	return scene != null and scene.is_node_ready()
 
 
@@ -208,9 +208,9 @@ func _has_ready_scene() -> bool:
 ## blocked, the viewport's input is switched off for the developer's events and on for the
 ## agent's, so only the agent's reach the game.
 func _on_window_input(ev: InputEvent) -> void:
-	var root := get_tree().root
-	var id := input_id(ev)
-	var down := ev.is_pressed()
+	var root: Window = get_tree().root
+	var id: String = input_id(ev)
+	var down: bool = ev.is_pressed()
 	if ev is InputEventJoypadButton:
 		id = "joy:%d:%d" % [ev.device, (ev as InputEventJoypadButton).button_index]
 	elif ev is InputEventJoypadMotion:
@@ -231,7 +231,7 @@ func _on_window_input(ev: InputEvent) -> void:
 			_real_down[id] = ev
 		else:
 			_real_down.erase(id)
-	var kind := "key"
+	var kind: String = "key"
 	if ev is InputEventMouseMotion:
 		kind = "mouse motion"
 	elif ev is InputEventMouseButton:
@@ -281,7 +281,7 @@ func _undo_real(ev: InputEvent) -> void:
 
 
 func _load_modules() -> void:
-	for file in DirAccess.get_files_at(HANDLER_DIR):
+	for file: String in DirAccess.get_files_at(HANDLER_DIR):
 		file = file.trim_suffix(".remap")
 		if not file.ends_with(".gd"):
 			continue
@@ -321,7 +321,7 @@ func _receive(text: String) -> void:
 ## The caller gave up waiting for request `id`. Answering at once tells it that the game still runs,
 ## and later requests no longer wait behind a handler that may never return.
 func _cancel(id: Variant) -> void:
-	var error := ""
+	var error: String = ""
 	if _in_flight.get("id") == id:
 		error = (
 			(
@@ -331,7 +331,7 @@ func _cancel(id: Variant) -> void:
 			% _in_flight.method
 		)
 		_in_flight = {}
-	for request in _queue:
+	for request: Dictionary in _queue:
 		if request.id == id:
 			error = "%s did not start in time behind an earlier call; retry it." % request.method
 			_queue.erase(request)
@@ -343,7 +343,7 @@ func _cancel(id: Variant) -> void:
 func _run_next() -> void:
 	var request: Dictionary = _queue.pop_front()
 	_in_flight = request
-	var reply := {"id": request.id}
+	var reply: Dictionary = {"id": request.id}
 	if not methods.has(request.method):
 		reply.error = (
 			"The game's runtime helper has no method %s; reinstall the addon with `godot-mcp install`."
@@ -367,7 +367,7 @@ func _run_next() -> void:
 
 
 func _send(msg: Dictionary) -> void:
-	var text := JSON.stringify(msg, "", false, true)
+	var text: String = JSON.stringify(msg, "", false, true)
 	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		_ws.send_text(text)
 	elif EngineDebugger.is_active():

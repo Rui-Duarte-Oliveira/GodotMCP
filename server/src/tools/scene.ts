@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import type { Ctx } from "../context.ts";
-import { sceneOrCurrent, savingScenes } from "../editor/saving.ts";
+import { sceneOrCurrent, sceneToSave, savingScenes } from "../editor/saving.ts";
 import { fail } from "../errors.ts";
 import { inheritedSceneText, newSceneText, nodeNameFor } from "../scene/create.ts";
 import { diffScenes, findNodes } from "../scene/query.ts";
@@ -65,10 +65,12 @@ export default defineTool({
       desc: "Save the open scene. Godot can also write unsaved scripts and resources, listed in also_saved.",
       params: { scene, overwrite: z.boolean().optional() },
       edits: true,
-      run: async (args, ctx) =>
-        savingScenes(ctx, [await sceneOrCurrent(ctx, args.scene)], () =>
-          ctx.editor.call<{ saved: string }>("scene.save", args),
-        ),
+      run: async (args, ctx) => {
+        const path = await sceneToSave(ctx, args.scene);
+        return savingScenes(ctx, [path], () =>
+          ctx.editor.call<{ saved: string }>("scene.save", { ...args, scene: path }),
+        );
+      },
     },
     save_as: {
       desc: "Save the scene to a new file and edit it there. Godot can also write unsaved scripts and resources, listed in also_saved.",

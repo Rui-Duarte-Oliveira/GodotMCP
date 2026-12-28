@@ -23,12 +23,12 @@ const SUMMARY := [
 
 var rt: McpRuntimeCore
 ## "time_fps" -> Performance monitor index, from the engine's own enum (version-proof).
-var _monitors := {}
+var _monitors: Dictionary = {}
 var _pipeline: Array[int] = []
 
 
 func setup() -> void:
-	for constant in ClassDB.class_get_enum_constants("Performance", "Monitor"):
+	for constant: String in ClassDB.class_get_enum_constants("Performance", "Monitor"):
 		if constant != "MONITOR_MAX":
 			_monitors[constant.to_lower()] = ClassDB.class_get_integer_constant(
 				"Performance", constant
@@ -53,8 +53,8 @@ func methods() -> Dictionary:
 func monitors(p: Dictionary) -> Variant:
 	var names: Array = p.get("names", [])
 	var unknown: Array[String] = []
-	for raw in names:
-		var name := str(raw)
+	for raw: String in names:
+		var name: String = str(raw)
 		if not (
 			name == "all" or SUMMARY.has(name) or _monitors.has(name) or name.begins_with("custom:")
 		):
@@ -70,19 +70,19 @@ func monitors(p: Dictionary) -> Variant:
 				% ", ".join(unknown)
 			)
 		)
-	for i in clampi(int(p.get("settle", 0)), 0, 3600):
+	for i: int in clampi(int(p.get("settle", 0)), 0, 3600):
 		await rt.get_tree().process_frame
-	var count := clampi(int(p.get("frames", 1)), 1, 3600)
+	var count: int = clampi(int(p.get("frames", 1)), 1, 3600)
 	var samples: Array[Dictionary] = []
-	for i in count:
+	for i: int in count:
 		if i > 0 or int(p.get("settle", 0)) > 0:
 			await rt.drawn_frame()
 		var sample: Variant = _read(names)
 		if typeof(sample) == TYPE_DICTIONARY and sample.has("_error"):
 			return sample
 		samples.append(sample)
-	var result := samples[0] if count == 1 else _combine(samples, count)
-	var units := {}
+	var result: Dictionary = samples[0] if count == 1 else _combine(samples, count)
+	var units: Dictionary = {}
 	for key: String in result:
 		if not _monitors.has(key):
 			continue
@@ -105,37 +105,37 @@ func _seconds(key: String) -> bool:
 ## per-second maxima, so they cannot attribute a spike to a frame. `code`: a snippet compiled
 ## first and run once inside the first sampled frame, so a hitch it causes is measured.
 func frames(p: Dictionary) -> Variant:
-	var seconds := float(p.get("seconds", 0.0))
-	var count := int(p.get("frames", 0))
+	var seconds: float = float(p.get("seconds", 0.0))
+	var count: int = int(p.get("frames", 0))
 	if seconds <= 0.0 and count <= 0:
 		count = 120
-	var tree := rt.get_tree()
-	var bindings := {"tree": tree, "scene": tree.current_scene, "root": tree.root}
+	var tree: SceneTree = rt.get_tree()
+	var bindings: Dictionary = {"tree": tree, "scene": tree.current_scene, "root": tree.root}
 	var compiled: Dictionary = {}
 	if p.has("code"):
 		compiled = McpSnippet.compile(str(p.code), McpSnippet.GAME_TYPES)
 		if compiled.has("_error"):
 			return compiled
-	var job := {}
+	var job: Dictionary = {}
 	var frame_ms: Array[float] = []
 	var process_ms: Array[float] = []
 	var render_ms: Array[float] = []
 	var compiles: Array[int] = []
-	var marks := {"pre": 0, "post": 0}
-	var on_pre := func() -> void: marks.pre = Time.get_ticks_usec()
-	var on_post := func() -> void: marks.post = Time.get_ticks_usec()
+	var marks: Dictionary = {"pre": 0, "post": 0}
+	var on_pre: Callable = func() -> void: marks.pre = Time.get_ticks_usec()
+	var on_post: Callable = func() -> void: marks.post = Time.get_ticks_usec()
 	RenderingServer.frame_pre_draw.connect(on_pre)
 	RenderingServer.frame_post_draw.connect(on_post)
-	var kinds_before := _pipeline_kinds()
+	var kinds_before: Dictionary = _pipeline_kinds()
 	await tree.process_frame
-	var compile_start := _pipeline_total()
-	var start := Time.get_ticks_usec()
-	var last := start
+	var compile_start: int = _pipeline_total()
+	var start: int = Time.get_ticks_usec()
+	var last: int = start
 	if not compiled.is_empty():
 		_run_job(compiled, bindings, job)
 	while frame_ms.size() < MAX_FRAMES:
 		await tree.process_frame
-		var now := Time.get_ticks_usec()
+		var now: int = Time.get_ticks_usec()
 		frame_ms.append(_ms(now - last))
 		if int(marks.pre) > last:
 			process_ms.append(_ms(int(marks.pre) - last))
@@ -154,12 +154,12 @@ func frames(p: Dictionary) -> Variant:
 	RenderingServer.frame_pre_draw.disconnect(on_pre)
 	RenderingServer.frame_post_draw.disconnect(on_post)
 	# A snippet that awaits beyond the sample gets up to 30 s more to finish, for its result.
-	var until := Time.get_ticks_msec() + 30000
+	var until: int = Time.get_ticks_msec() + 30000
 	while not compiled.is_empty() and not job.has("result") and Time.get_ticks_msec() < until:
 		await tree.process_frame
-	var kinds_after := _pipeline_kinds()
-	var kinds := {}
-	for kind in kinds_after:
+	var kinds_after: Dictionary = _pipeline_kinds()
+	var kinds: Dictionary = {}
+	for kind: String in kinds_after:
 		kinds[kind] = int(kinds_after[kind]) - int(kinds_before.get(kind, 0))
 	return {
 		"frame_ms": frame_ms,
@@ -181,7 +181,7 @@ func _run_job(compiled: Dictionary, bindings: Dictionary, job: Dictionary) -> vo
 
 ## Object totals plus nodes in the tree and orphan nodes (4.6+) counted by script class or class.
 func objects(_p: Dictionary) -> Variant:
-	var tree_counts := {}
+	var tree_counts: Dictionary = {}
 	var stack: Array[Node] = [rt.get_tree().root]
 	while not stack.is_empty():
 		var node: Node = stack.pop_back()
@@ -189,7 +189,7 @@ func objects(_p: Dictionary) -> Variant:
 			continue
 		_count(tree_counts, node)
 		stack.append_array(node.get_children(true))
-	var out := {
+	var out: Dictionary = {
 		"totals":
 		{
 			"objects": int(_mon("object_count")),
@@ -201,9 +201,9 @@ func objects(_p: Dictionary) -> Variant:
 		"memory_bytes": _memory(),
 	}
 	if ClassDB.class_has_method("Node", "get_orphan_node_ids"):
-		var orphan_counts := {}
+		var orphan_counts: Dictionary = {}
 		for id: int in rt.call("get_orphan_node_ids"):
-			var orphan := instance_from_id(id)
+			var orphan: Object = instance_from_id(id)
 			if orphan != null:
 				_count(orphan_counts, orphan)
 		out["orphans"] = orphan_counts
@@ -211,14 +211,14 @@ func objects(_p: Dictionary) -> Variant:
 
 
 func _memory() -> Dictionary:
-	var memory := {}
+	var memory: Dictionary = {}
 	for key: String in [
 		"memory_static",
 		"render_video_mem_used",
 		"render_texture_mem_used",
 		"render_buffer_mem_used",
 	]:
-		var available := _monitors.has(key)
+		var available: bool = _monitors.has(key)
 		if key.begins_with("render_") and DisplayServer.get_name() == "headless":
 			available = false
 		memory[key] = int(_mon(key)) if available else null
@@ -230,10 +230,10 @@ func orphans(p: Dictionary) -> Dictionary:
 		return rt.err("Use Godot 4.6+ in a debug run to inspect orphan nodes.")
 	var rows: Array[Dictionary] = []
 	for id: int in rt.call("get_orphan_node_ids"):
-		var node := instance_from_id(id) as Node
+		var node: Node = instance_from_id(id) as Node
 		if node == null:
 			continue
-		var script := node.get_script() as Script
+		var script: Script = node.get_script() as Script
 		rows.append({
 			"id": str(id),
 			"class": node.get_class(),
@@ -269,13 +269,13 @@ func _summary() -> Dictionary:
 
 ## Draw calls, primitives and objects of the last frame by pass (visible, shadow, canvas).
 func _passes() -> Dictionary:
-	var root := rt.get_tree().root
-	var types := {
+	var root: Window = rt.get_tree().root
+	var types: Dictionary = {
 		"visible": Viewport.RENDER_INFO_TYPE_VISIBLE, "shadow": Viewport.RENDER_INFO_TYPE_SHADOW,
 	}
 	if ClassDB.class_has_integer_constant("Viewport", "RENDER_INFO_TYPE_CANVAS"):
 		types.canvas = ClassDB.class_get_integer_constant("Viewport", "RENDER_INFO_TYPE_CANVAS")
-	var out := {}
+	var out: Dictionary = {}
 	for pass_name: String in types:
 		out[pass_name] = {
 			"draw_calls":
@@ -291,15 +291,15 @@ func _passes() -> Dictionary:
 func _read(names: Array) -> Variant:
 	if names.is_empty():
 		return _summary()
-	var summary := _summary()
+	var summary: Dictionary = _summary()
 	var custom: Array = Performance.get_custom_monitor_names()
-	var out := {}
-	for raw in names:
-		var name := str(raw)
+	var out: Dictionary = {}
+	for raw: String in names:
+		var name: String = str(raw)
 		if name == "all":
-			for key in _monitors:
+			for key: String in _monitors:
 				out[key] = _mon(key)
-			for c in custom:
+			for c: StringName in custom:
 				out["custom:%s" % c] = Performance.get_custom_monitor(c)
 		elif summary.has(name):
 			out[name] = summary[name]
@@ -324,27 +324,27 @@ func _read(names: Array) -> Variant:
 
 ## {min, avg, max} for every number of the samples (nested dictionaries kept as such).
 func _combine(samples: Array[Dictionary], count: int) -> Dictionary:
-	var out := {"frames": count}
+	var out: Dictionary = {"frames": count}
 	for key: String in samples[0]:
 		var first: Variant = samples[0][key]
 		if typeof(first) == TYPE_DICTIONARY:
 			var nested: Array[Dictionary] = []
 			for s: Dictionary in samples:
 				nested.append(s[key])
-			var combined := _combine(nested, count)
+			var combined: Dictionary = _combine(nested, count)
 			combined.erase("frames")
 			out[key] = combined
 		elif typeof(first) in [TYPE_INT, TYPE_FLOAT]:
 			var lo: float = first
 			var hi: float = first
-			var sum := 0.0
+			var sum: float = 0.0
 			for s: Dictionary in samples:
 				var v: float = s[key]
 				lo = minf(lo, v)
 				hi = maxf(hi, v)
 				sum += v
 			# Raw time monitors use seconds. Rounding to hundredths hides sub-10 ms samples.
-			var scale := 1000000.0 if _seconds(key) else 100.0
+			var scale: float = 1000000.0 if _seconds(key) else 100.0
 			out[key] = {"min": lo, "avg": roundf(sum * scale / count) / scale, "max": hi}
 		else:
 			out[key] = samples[-1][key]
@@ -356,24 +356,24 @@ func _ms(usec: int) -> float:
 
 
 func _pipeline_total() -> int:
-	var total := 0
-	for index in _pipeline:
+	var total: int = 0
+	for index: int in _pipeline:
 		total += int(Performance.get_monitor(index))
 	return total
 
 
 func _pipeline_kinds() -> Dictionary:
-	var out := {}
-	for name in _monitors:
+	var out: Dictionary = {}
+	for name: String in _monitors:
 		if name.begins_with("pipeline_compilations_"):
 			out[name.trim_prefix("pipeline_compilations_")] = int(_mon(name))
 	return out
 
 
 func _count(counts: Dictionary, object: Object) -> void:
-	var key := object.get_class()
-	var script := object.get_script() as Script
+	var key: String = object.get_class()
+	var script: Script = object.get_script() as Script
 	if script != null:
-		var global := String(script.get_global_name())
+		var global: String = String(script.get_global_name())
 		key = global if not global.is_empty() else "%s(%s)" % [key, script.resource_path.get_file()]
 	counts[key] = int(counts.get(key, 0)) + 1

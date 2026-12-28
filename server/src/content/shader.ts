@@ -17,7 +17,7 @@ const RUNNER = `extends SceneTree
 
 
 func _initialize() -> void:
-	var path := OS.get_environment("GODOT_MCP_SHADER")
+	var path: String = OS.get_environment("GODOT_MCP_SHADER")
 	var shader: Shader = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as Shader
 	if shader == null:
 		printerr("@@MCP-NOLOAD")

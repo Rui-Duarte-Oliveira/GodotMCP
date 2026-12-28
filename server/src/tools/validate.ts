@@ -52,7 +52,7 @@ export default defineTool({
     "Check scripts, shaders, scenes or the whole project. Filter by path, glob or session. After a write, likely pre-existing issues appear last with (earlier).",
   actions: {
     scripts: {
-      desc: "Reload changed scripts and check GDScript with the project's warning settings. See reloaded for refreshed scripts and conflicts for unsaved editor copies.",
+      desc: "Check GDScript with the project's warning settings. See conflicts for unsaved editor copies.",
       params: { ...scope, ...page, ignore },
       example: { path: ["res://player", "res://ui/**/*.gd"], limit: 100 },
       run: async (a, ctx) => {
@@ -71,7 +71,7 @@ export default defineTool({
       },
     },
     resources: {
-      desc: "Load scenes and resources (.tscn/.tres/.scn/.res) and report load errors.",
+      desc: "Load scenes and resources (.tscn/.tres/.scn/.res) and report load errors. Warns about null stored for a typed export.",
       params: { ...scope, ...page },
       run: async (a, ctx) => {
         const files = someFiles(targets(ctx, "resources", a), a, "scenes or resources");

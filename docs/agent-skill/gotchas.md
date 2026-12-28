@@ -10,8 +10,7 @@ behaves unexpectedly.
   to restore missing entries. Updates back up the old addon under `.godot/mcp/`. If
   `godot_status` recommends a restart, wait for the developer to save their work first.
 - **A class or autoload that exists on disk is reported unknown** (new `class_name`, new
-  autoload): `godot_editor {action: "rescan"}` registers it. A changed script alone needs only
-  `godot_validate`, which reloads it. If it persists,
+  autoload): `godot_editor {action: "rescan"}` registers it. If it persists,
   restart the editor once the developer has saved their work.
 - **Editor busy or gone.** `godot_status` says when the editor is importing, and how the last one
   ended (a crash comes with its last output).
@@ -24,20 +23,29 @@ behaves unexpectedly.
   an editor. Check `failed` for partial success. Use `get` for the available option labels.
   With `values`, `importer` filters a bulk edit. Without `values`, pass `path` and `importer`
   to change the importer. Check references before approving a type change.
-- **Godot 4.4 and 4.5.** `godot_game` `reload` and `godot_exec` with `file` fail on scripts that
-  have a `class_name`. Restart the run instead. Closing a scene after a
+- **Godot 4.4 and 4.5.** `godot_exec` with `file` fails on scripts that have a `class_name`.
+  Closing a scene after a
   save (`close: true`) needs 4.5.
 
 - **macOS (experimental).** `real: true` input is not available. Use in-engine input, and `Cmd`
   instead of `Ctrl` for Godot's own shortcuts (`Cmd+C`). A `background` game can show and take
   focus while it starts.
 
+## Project copies
+
+- One connection has one open project and one session, and subagents share both. An agent that
+  writes in another copy needs its own connection there.
+- A folder copy must leave out `.godot/mcp`, or its server connects to the first project's editor.
+- To start Godot on a copy from a shell, put `GODOT_MCP_WORKER=1` on that one command. The
+  plugin then stays idle, so `project.godot` needs no change. Never set it globally.
+- Copies share `user://`, because Godot picks that folder by the project's name.
+
 ## Values
 
 - **Dropped packed arrays.** The editor can discard assignments to a non-`@tool` script's
   `@export var codes: PackedStringArray = []`. Declare `@export var codes: PackedStringArray`
   without the initializer. An explicit `PackedStringArray()` also works but can add a redundant
-  `codes = null` to saved files.
+  `codes = null` to saved files. `godot_validate` leaves that `null` out of its warnings.
 
 - **Text properties** (String, StringName, NodePath) take plain text or one literal: `&"JOIN"`,
   `"JOIN"` and `JOIN` all store JOIN. Text that must keep its quotes needs escaping.
@@ -48,7 +56,7 @@ behaves unexpectedly.
 - **Typed dictionaries** as JSON objects read each key as the key type (`"1"`,
   `"preload(\"res://a.tres\")"`) and make new sub-resources from values like typed arrays do.
 - **Rewriting a resource file:** `godot_resource create {replace: true}` keeps its uid, so
-  references by uid stay valid. Without an editor this needs Godot 4.6+. A file the editor just
+  references by uid stay valid. Without an editor, a `.res` file needs Godot 4.6+ for this. A file the editor just
   created is known by uid only after its scan (`godot_editor rescan`).
 
 ## Scenes and saves
@@ -56,12 +64,19 @@ behaves unexpectedly.
 - **Discarding a scene.** Use `godot_editor {action: "close", scene, discard: true}` (4.5+)
   only when the developer wants those changes discarded. Moves and deletes refuse dirty tabs.
   On 4.5+, moving a scene or folder reopens saved tabs at their new paths.
-  `godot_editor` `state` lists tabs whose file is gone under `missing`.
+  `godot_editor` `state` gives the number of tabs as `open_count`, lists them under `open` with
+  `verbose: true`, and always lists tabs whose file is gone under `missing`.
 - **Stale scene properties.** A scene keeps values for an `@export` that was removed or renamed;
   Godot drops them on load without a word. `godot_validate` `resources` warns about them, and
   reports connections to methods that no longer exist as errors.
+- **`null` stored for a typed export.** A line such as `size = null` for `size: int` can be a lost value;
+  Godot loads the default instead. `godot_validate` `resources` warns about them in `.tres` files and
+  scenes, but not in `.res` files or on nodes of instanced scenes. Set the right value and save.
 - **A closed scene you edit is opened in a tab.** `godot_editor {action: "save", scene, close: true}`
-  saves it and closes the tab again.
+  saves it and closes the tab again. The first such edit of a connection says so (4.5+).
+- **Extensions not in lower case.** Godot saves `Main.TSCN` in the text format of a resource, not of
+  a scene. It still loads, but `godot_scene` `find` and `diff` cannot read it. Move it to
+  another name that ends in `.tscn` before editing.
 - **`also_saved`.** Godot can rewrite other loaded resources when saving. Keep and report
   these changes. Compare with the starting diff to identify developer edits before committing.
 - **Partial saves.** A resource batch defers `edit` saves until the edits succeed. If saving
@@ -83,9 +98,14 @@ behaves unexpectedly.
   snippet writes. For an unsaved editor edit, check that the latest action is yours before
   using `godot_editor` `undo`.
 - It refuses a file that is open with unsaved changes, a file that changed after you wrote it,
-  and a scene you saved together with edits that were not yours.
+  and a scene or resource you saved together with edits that were not yours.
+- Without `session` it reverts your connection's current or last session. A new connection gets
+  the ID of the project's newest session instead: pass it only if that work is yours.
+- `save` without `scene` refuses when the current scene has no unsaved changes and another one
+  has. Pass `scene`.
 - A session lasts as long as you keep making calls, so held input stays held until you release
-  it or end the session.
+  it or end the session. After a quiet period the editor shows "Agent finished" even if you are
+  still working, so tell the developer yourself when you are done.
 - `outside` lists observed changes without a session backup, deleted files and `project.godot`
   included. `revert` cannot restore them. It leaves out imported assets such as images.
   `earlier_outside` has those of earlier sessions, also ones that ended after a quiet period.
@@ -115,7 +135,8 @@ behaves unexpectedly.
 - **A snippet is not a node**: `get_tree()`, `get_node()` and `add_child()` on their own fail.
   Call them on the bindings (`tree`, `scene`, `root`).
 - Arrays and dictionaries come back as JSON.
-- A long builder belongs in a committed script with `func run()`, called with `file`.
+- A long builder belongs in a committed script with `func run()`, called with `file`. A script outside
+  the project is refused: pass its text as `code`, or write it under `user://` with `godot_files`.
 - **In the editor, a script without `@tool` is a placeholder.** Run its methods with
   `target: "headless"` or in a game. On Godot 4.4, a failed editor call can return `null`
   without runtime error details. Verify the effect before assuming success.
@@ -125,11 +146,10 @@ behaves unexpectedly.
   `tree.quit(n)` ends it without a `value`. A nonzero exit returns `exit_code`. `changed`
   lists up to 20 source files created or modified during the run, including concurrent edits.
   Read them again before writing through the server.
-  On 4.6+, `uids_restored` lists files whose original `.tscn` or `.tres` header UID the addon
-  put back during `ResourceSaver.save`. Godot can still omit external reference UIDs.
-  Prefer editor saves for binary files and older engines. If `uids_lost` lists a path,
-  put the listed `uid="uid://…"` back before the closing `]` on the file's first line
-  before saving it in the editor, then run `godot_uid check`.
+  Godot drops UIDs in a headless `ResourceSaver.save`. The addon puts them back in `.tscn` and
+  `.tres` files, also those of the files they use, and lists the files in `uids_restored`.
+  Save `.scn` and `.res` files in the editor: they lose the UIDs of the files they use, and
+  before Godot 4.6 also their own. Restore a file in `uids_lost` from version control.
 - Snippets list up to ten errors and warnings. `errors_omitted` counts additional entries.
   Snippet line numbers refer to the supplied code. Game log stacks use the generated script.
 - **A snippet that times out in a game** may still be running, because GDScript cannot be
@@ -143,25 +163,47 @@ behaves unexpectedly.
   baseline. After the server writes files, validation lists likely pre-existing issues last
   with `(earlier)`. These fall outside changed files and their dependents. A new problem
   since the last check of a file always counts as new.
+- **"The language server disconnected during the check"** means that the editor was stopped, or that a
+  new class or a changed `project.godot` replaced the headless language server. Run the check again.
 - `godot_script patch` type-checks changed scripts after writing, including single edits.
   A batch of `edits` writes every edit or none. After an edit made another way, `godot_validate` alone is
-  enough: it reloads scripts changed on disk first (`reloaded`). `godot_editor` `rescan` is for
+  enough. `godot_editor` `rescan` is for
   assets, imports and files the editor has not scanned. `ignore: ["CODE"]` leaves out a warning
   kind and counts it.
+- **"The editor still runs the old version of …".** Godot cannot safely reload a script that others
+  extend or that objects use: values can move to another variable, new exports can be saved as
+  `null` and the editor can crash. So the server refuses calls that load or save project files until
+  `godot_editor restart`, also when the old text comes back. Finish all script changes first.
+  If a scene or resource was unsaved when a script changed outside the server, those edits cannot be
+  saved any more. `restart {discard: true}` drops them, so ask first if they are not yours.
+  `godot_editor stop {save: true}` before the changes and `start` after them works too.
+  MCP checks its own writes even under `.gdignore`. For changes made outside MCP to scripts the
+  editor does not index, stop the editor first. It may miss those changes.
+- **A script stays broken after what it uses was fixed**, although `godot_validate` is clean:
+  restart the editor.
+- **"unexpectedly holds null".** A script reload can leave a typed field in a state that undo
+  cannot restore. Node and resource edits refuse the field before assigning values. Avoid saving
+  the affected files. Check for unsaved work before `godot_editor restart` and ask before discarding it.
+- **Unsaved MeshLibrary.** A rebuild replaces meshes. Save or undo pending changes to the library
+  first, checking with the developer if the edits are theirs.
 - **Changed exports.** Edits to a resource, or to a node property its script declares, check
   the script and its bases first, even if the old property still exists in the editor.
   Resolve unsaved typing or compilation errors before retrying. Reads and a node's engine
   properties (`position`, theme overrides) work meanwhile. `godot_editor rescan` lists
   `failed_scripts` separately from `reloaded` and `conflicts`.
-- **Script-editor conflict.** A script with unsaved changes in the script editor is not reloaded
-  from disk. Direct writes to it are refused. Scene saves and Play can also save unrelated
+- **Script-editor conflict.** A script with unsaved changes in the script editor belongs to the
+  developer. Direct writes to it are refused. Scene saves and Play can also save unrelated
   script tabs. If a file changed on disk since the tab loaded or saved it, `rescan` and
   `godot_validate` list the conflict and validation returns `ok: false`. Ask the developer
   which copy to keep. To discard editor edits with their consent, open the tab with
   `godot_editor script` and use `godot_editor dialog` with the reload button ID and `discard: true`.
   `stop {save: true}` saves project scripts. `discard: true` leaves unsaved scripts alone
-  and refuses to quit until you resolve them.
-  A clean tab can still show old text until Godot regains focus after a script reload.
+  and refuses to quit until you resolve them. Afterwards the editor needs a restart.
+- **Developer's resource changes.** `godot_editor state` names an unsaved one in
+  `unsaved_action`. `stop` and `restart` refuse until the developer saves a scene, which also
+  saves resources, or undoes the change. `force` does not skip this while the
+  editor answers. Until then, writes, moves,
+  deletes and session reverts also refuse each loaded `.tres` or `.res` that differs from its file.
 - `godot_code` actions that take `symbol` without `line` point at its first occurrence in code.
   References and renames skip strings and comments. Check string-based calls separately. Renaming
   a method also changes the scene connections that call it. Its `warnings` list animation tracks
@@ -186,6 +228,12 @@ behaves unexpectedly.
   directory on Windows and Linux. macOS uses a temporary HOME where supported. The project,
   import cache, files written under `res://` and any absolute paths remain shared.
 
+- **Several paths.** `path` takes a list of scripts and folders. A script that a listed folder also
+  holds runs once. A listed path where nothing ran is named in `warning`, or in `notes` when `name`
+  filters the tests. GdUnit4 runs no test at all while a selected file does not compile.
+- **Finding tests.** GUT discovery includes `dirs` and `tests` from `.gutconfig.json` unless you pass
+  `path`. GUT folder scans match the configured suffix exactly. Pass an uppercase `.GD` file directly
+  or use a matching suffix. GdUnit4 requires lowercase extensions.
 - **`godot_test run` can pass with a red CI.** `exit_code` and `warning` appear when the runner
   exited non-zero although no test failed; GdUnit4 exits 101 when tests leave orphan nodes
   (`orphans: N`). Free them, or a CI run fails.
@@ -223,6 +271,8 @@ behaves unexpectedly.
 - **Waits.** `godot_game` `wait` and `godot_scenario` waits and asserts evaluate the same
   expressions: `scene`, `tree`, `root`, autoloads by name, the scene's methods bare. Keep a wait
   under about 100 s; clients give up on a call at about 120 s.
+- **Real input on Windows** needs the game window in front. When Windows refuses that, the call says
+  so. Use in-engine input, or ask the developer to leave the desktop free.
 - **Window focus.** Losing focus can release a held action while the session is still active.
   Use a headless process for action timing checks that need no window.
 - **Timed holds** (`godot_input` `action` or `key` with `seconds`) return at once while the game
@@ -239,7 +289,7 @@ behaves unexpectedly.
   captured-mouse camera. `godot_input {action: "block"}` keeps their input out until
   `godot_input {action: "block", on: false}` or the session ends. This also blocks
   the agent's `real: true` input. In-engine input still works. A blocked press can still show
-  in `is_action_just_pressed` for one frame.
+  in `is_action_just_pressed` and `is_action_just_released` for one frame.
 - **A covered game window can almost stop on Linux.** The desktop hardly draws a window nobody
   sees, so timers and animations barely advance while seconds pass.
   `godot_game {action: "wait", seconds: 1}` then reports almost no `frames`. Turn VSync off before you call a game slow or frozen:
@@ -282,7 +332,11 @@ behaves unexpectedly.
   min, avg and max, and draw calls by pass. `process_max_ms` and `physics_max_ms` are peaks
   from Godot's last one-second interval. Process time includes rendering. Raw time monitors
   such as `time_process` use seconds, and raw memory monitors use bytes. For per-frame
-  timings use `godot_perf profile`.
+  timings use `godot_perf profile`. It lists the costliest script functions only for a game
+  started from the editor, not with `mode: "process"`.
+- **The editor's 3D camera** can focus a node or switch to a fixed view, but Godot has no way to
+  place it freely. For a chosen angle, run the game and pass `godot_capture` a `from` node.
+- **Lightmaps** bake only in a visible editor on a machine with a Vulkan GPU.
 - `frame_ms` measures wall time between process frames. `fps` is frames divided by
   elapsed seconds. The p99 uses the sorted frame at zero-based index `floor(0.99 × frames)`.
   With 100+ frames, `fps_1pct_low` is 1,000 divided by the mean ms of the slowest 1%,

@@ -9,7 +9,7 @@ import { walk } from "./scan.ts";
 
 function scriptPath(ctx: Ctx, path: string): string {
   const res = ctx.project.normalize(path);
-  if (!/\.(gd|cs|gdshader|gdshaderinc)$/.test(res)) fail(`${res} is not a script; pass a .gd file.`);
+  if (!/\.(gd|cs|gdshader|gdshaderinc)$/i.test(res)) fail(`${res} is not a script; pass a .gd file.`);
   return res;
 }
 
@@ -38,7 +38,7 @@ export function read(ctx: Ctx, path: string, start?: number, end?: number): Reco
 /** class_name → "res://path.gd" (with "< Base" when it extends something). */
 export function classIndex(ctx: Ctx): Map<string, { path: string; extends: string | null }> {
   const out = new Map<string, { path: string; extends: string | null }>();
-  for (const file of walk(ctx.project).filter((f) => f.endsWith(".gd"))) {
+  for (const file of walk(ctx.project).filter((f) => /\.gd$/i.test(f))) {
     const text = readFileSync(ctx.project.abs(file), "utf8");
     if (!/^(@\w+\s+)*class_name\s/m.test(text)) continue;
     const o = outline(text);
@@ -133,7 +133,7 @@ export async function patchFiles(
 }
 
 async function checkPatched(ctx: Ctx, paths: string[]) {
-  const scripts = paths.filter((p) => p.endsWith(".gd")).map((p) => ctx.project.abs(p));
+  const scripts = paths.filter((p) => /\.gd$/i.test(p)).map((p) => ctx.project.abs(p));
   if (!scripts.length) return {};
   try {
     const check = await checkScripts(ctx, scripts);
@@ -285,7 +285,7 @@ export async function editFunctions(
   mode: "comment_out" | "remove",
 ): Promise<Record<string, unknown>> {
   const res = scriptPath(ctx, a.path);
-  if (!res.endsWith(".gd")) fail(`${res} is not a GDScript file.`);
+  if (!/\.gd$/i.test(res)) fail(`${res} is not a GDScript file.`);
   const before = current(ctx, res, true);
   const spans: FunctionSpan[] = [];
   const missing: string[] = [];
@@ -364,7 +364,7 @@ export function classUses(ctx: Ctx, a: { names?: string[]; path?: string; limit?
     const found = [...declared].filter(([, p]) => inside(p)).map(([n]) => n);
     for (const f of existsSync(ctx.project.abs(res))
       ? []
-      : ctx.files.deletedFiles(res).filter((d) => d.path.endsWith(".gd"))) {
+      : ctx.files.deletedFiles(res).filter((d) => /\.gd$/i.test(d.path))) {
       const cls = outline(readFileSync(f.abs, "utf8")).class_name;
       if (cls) found.push(cls);
     }

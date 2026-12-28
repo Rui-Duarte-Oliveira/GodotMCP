@@ -28,7 +28,7 @@ func _enter_tree() -> void:
 	if OS.get_environment("GODOT_MCP_WORKER") == "1":
 		return
 	server = McpServer.new()
-	var err := server.start()
+	var err: Error = server.start()
 	if err != OK:
 		push_error("Godot MCP: could not listen on 127.0.0.1 (%s)." % error_string(err))
 		return
@@ -79,7 +79,7 @@ func _exit_tree() -> void:
 		session.teardown(self)
 	if debugger != null:
 		remove_debugger_plugin(debugger)
-	for module in _modules:
+	for module: RefCounted in _modules:
 		if module.has_method("teardown"):
 			module.teardown()
 	_modules.clear()
@@ -95,7 +95,7 @@ func _notification(what: int) -> void:
 ## Every editor/*.gd module is a RefCounted with `var ctx` and `func methods() -> Dictionary`
 ## mapping wire method names ("node.set") to Callables.
 func _load_modules() -> void:
-	for file in DirAccess.get_files_at(HANDLER_DIR):
+	for file: String in DirAccess.get_files_at(HANDLER_DIR):
 		if not file.ends_with(".gd"):
 			continue
 		var script: Script = load(HANDLER_DIR.path_join(file))
@@ -114,19 +114,21 @@ func _load_modules() -> void:
 ## loading: the first filesystem scan is done and the last session's scenes are reopened.
 ## Otherwise an agent's first edit could land in a scene the editor is about to switch away from.
 func _announce_when_ready() -> void:
-	var fs := EditorInterface.get_resource_filesystem()
-	var tree := get_tree()
+	var fs: EditorFileSystem = EditorInterface.get_resource_filesystem()
+	var tree: SceneTree = get_tree()
 	while fs.is_scanning():
 		await tree.process_frame
-	for i in 10:
+	for i: int in 10:
 		await tree.process_frame
 	if server != null:
+		# Notes the texts the loaded scripts have now, before anything can change them.
+		server.outdated.call()
 		_write_info()
 
 
 func _write_info() -> void:
 	DirAccess.make_dir_recursive_absolute(INFO_DIR)
-	var info := {
+	var info: Dictionary = {
 		"port": server.port,
 		"token": server.token,
 		"pid": OS.get_process_id(),
@@ -145,8 +147,8 @@ func _write_info() -> void:
 		"log": ProjectSettings.globalize_path(CRASH_FILE),
 	}
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(CRASH_FILE))
-	var path := INFO_DIR.path_join("editor.json")
-	var f := FileAccess.open(path, FileAccess.WRITE)
+	var path: String = INFO_DIR.path_join("editor.json")
+	var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		push_error("Godot MCP: cannot write %s." % path)
 		return
@@ -157,7 +159,7 @@ func _write_info() -> void:
 
 
 func _remove_info() -> void:
-	var path := INFO_DIR.path_join("editor.json")
+	var path: String = INFO_DIR.path_join("editor.json")
 	if not FileAccess.file_exists(path):
 		return
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))

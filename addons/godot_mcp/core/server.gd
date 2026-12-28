@@ -18,24 +18,57 @@ const PAUSED_MESSAGE := (
 	"Paused by the developer in the Godot editor; " + "wait until they press Resume, then retry."
 )
 
-var token := ""
-var port := 0
-var paused := false
-## method name -> Callable(params: Dictionary) -> Variant (may be a coroutine).
-var methods := {}
+## Calls that still work while loaded scripts are outdated (editor/content/loaded_scripts.gd): none
+## of them loads or saves scenes and resources, and the rest is needed to finish and restart.
+const WHILE_OUTDATED: Array[String] = [
+	"code.ports",
+	"editor.dialog",
+	"editor.errors",
+	"editor.open_scenes",
+	"editor.output",
+	"editor.quit",
+	"editor.save_scripts",
+	"editor.script",
+	"editor.state",
+	"files.changed",
+	"files.changed_on_disk",
+	"files.check_script_write",
+	"files.outdated",
+	"files.refresh",
+	"files.settle",
+	"files.unsaved_scripts",
+	"game.call",
+	"resource.unsaved",
+	"resource.unsaved_action",
+	"run.break",
+	"run.continue",
+	"run.list",
+	"run.log",
+	"run.stop",
+	"run.wait",
+	"session.state",
+]
 
-var _tcp := TCPServer.new()
-var _peers := {}  # peer_id -> {ws: WebSocketPeer, agent: String, authed: bool}
-var _next_peer := 1
+var token: String = ""
+var port: int = 0
+var paused: bool = false
+## method name -> Callable(params: Dictionary) -> Variant (may be a coroutine).
+var methods: Dictionary = {}
+## Returns why loaded scripts keep the editor from loading or saving project files, or "".
+var outdated: Callable = Callable()
+
+var _tcp: TCPServer = TCPServer.new()
+var _peers: Dictionary = {}  # peer_id -> {ws: WebSocketPeer, agent: String, authed: bool}
+var _next_peer: int = 1
 var _queue: Array[Dictionary] = []
-var _running := false
-var _in_flight := {}  # {peer, id, cancelled}
+var _running: bool = false
+var _in_flight: Dictionary = {}  # {peer, id, cancelled}
 
 
 func start() -> Error:
-	var crypto := Crypto.new()
+	var crypto: Crypto = Crypto.new()
 	token = crypto.generate_random_bytes(24).hex_encode()
-	var err := _tcp.listen(0, "127.0.0.1")
+	var err: Error = _tcp.listen(0, "127.0.0.1")
 	if err != OK:
 		return err
 	port = _tcp.get_local_port()
@@ -43,7 +76,7 @@ func start() -> Error:
 
 
 func stop() -> void:
-	for peer_id in _peers:
+	for peer_id: int in _peers:
 		_peers[peer_id].ws.close()
 	_peers.clear()
 	_tcp.stop()
@@ -51,18 +84,18 @@ func stop() -> void:
 
 func poll() -> void:
 	while _tcp.is_connection_available():
-		var ws := WebSocketPeer.new()
+		var ws: WebSocketPeer = WebSocketPeer.new()
 		ws.inbound_buffer_size = BUFFER_SIZE
 		ws.outbound_buffer_size = BUFFER_SIZE
 		ws.max_queued_packets = 4096
 		if ws.accept_stream(_tcp.take_connection()) == OK:
 			_peers[_next_peer] = {"ws": ws, "agent": "", "authed": false}
 			_next_peer += 1
-	for peer_id in _peers.keys():
+	for peer_id: int in _peers.keys():
 		var peer: Dictionary = _peers[peer_id]
 		var ws: WebSocketPeer = peer.ws
 		ws.poll()
-		var state := ws.get_ready_state()
+		var state: WebSocketPeer.State = ws.get_ready_state()
 		if state == WebSocketPeer.STATE_CLOSED:
 			_peers.erase(peer_id)
 			if peer.authed:
@@ -78,15 +111,15 @@ func poll() -> void:
 
 func agents() -> PackedStringArray:
 	var names: PackedStringArray = []
-	for peer_id in _peers:
+	for peer_id: int in _peers:
 		if _peers[peer_id].authed and not names.has(_peers[peer_id].agent):
 			names.append(_peers[peer_id].agent)
 	return names
 
 
 func send_event(event: String, data: Dictionary = {}, peer_id: int = -1) -> void:
-	var text := JSON.stringify({"event": event, "data": data}, "", false, true)
-	for id in _peers:
+	var text: String = JSON.stringify({"event": event, "data": data}, "", false, true)
+	for id: int in _peers:
 		if (peer_id == -1 or id == peer_id) and _peers[id].authed:
 			_peers[id].ws.send_text(text)
 
@@ -97,7 +130,7 @@ func pause() -> void:
 	if not _in_flight.is_empty() and not _in_flight.cancelled:
 		_in_flight.cancelled = true
 		_reply(_in_flight.peer, _in_flight.id, null, PAUSED_MESSAGE)
-	for request in _queue:
+	for request: Dictionary in _queue:
 		_reply(request.peer, request.id, null, PAUSED_MESSAGE)
 	_queue.clear()
 	send_event("paused")
@@ -113,7 +146,7 @@ func _receive(peer_id: int, text: String) -> void:
 	if typeof(msg) != TYPE_DICTIONARY:
 		return
 	var peer: Dictionary = _peers[peer_id]
-	var method := str(msg.get("method", ""))
+	var method: String = str(msg.get("method", ""))
 	var params: Dictionary = (
 		msg.get("params", {}) if typeof(msg.get("params")) == TYPE_DICTIONARY else {}
 	)
@@ -158,13 +191,20 @@ func _hello(
 	agent_connected.emit(peer_id, peer.agent)
 
 
-## Liveness and what the editor is busy with; `dialogs` adds the text of visible editor dialogs.
+## Liveness, what the editor is busy with and a pending change made outside MCP, which stopping the
+## editor must see even while the queue is stuck or paused; `dialogs` adds the text of visible
+## editor dialogs.
 func _ping(dialogs: bool) -> Dictionary:
-	var out := {
+	var out: Dictionary = {
 		"pong": true,
 		"queued": _queue.size(),
 		"scanning": EditorInterface.get_resource_filesystem().is_scanning(),
 	}
+	# A module that failed to load must not make a working editor look frozen, or force would kill it.
+	if methods.has("resource.unsaved_action"):
+		var action: String = methods["resource.unsaved_action"].call({})
+		if not action.is_empty():
+			out.unsaved_action = action
 	if not _in_flight.is_empty():
 		out.running = _in_flight.method
 		out.running_ms = Time.get_ticks_msec() - int(_in_flight.since)
@@ -183,17 +223,19 @@ func _run_next() -> void:
 		"method": request.method,
 		"since": Time.get_ticks_msec(),
 	}
-	var flight := _in_flight
+	var flight: Dictionary = _in_flight
 	request_started.emit(request.peer, request.method)
 	var result: Variant = null
-	var error := ""
+	var error: String = ""
 	var data: Dictionary = {}
 	if not methods.has(request.method):
 		error = (
 			"The editor plugin has no method %s; update the addon with `godot-mcp install`."
 			% request.method
 		)
-	else:
+	elif not request.method in WHILE_OUTDATED and outdated.is_valid():
+		error = outdated.call()
+	if error.is_empty():
 		result = await methods[request.method].call(request.params)
 		# Handlers never return null on purpose; null means the handler hit a script error.
 		if result == null:
@@ -216,7 +258,7 @@ func _run_next() -> void:
 ## The MCP server gave up waiting for request `id`: drop it from the queue, or stop waiting for it
 ## if it is running so later requests are not blocked behind a handler that never returns.
 func _cancel(peer_id: int, id: Variant) -> void:
-	for i in range(_queue.size() - 1, -1, -1):
+	for i: int in range(_queue.size() - 1, -1, -1):
 		if _queue[i].peer == peer_id and _queue[i].id == id:
 			_queue.remove_at(i)
 	if not _in_flight.is_empty() and _in_flight.peer == peer_id and _in_flight.id == id:
@@ -231,7 +273,7 @@ func _reply(
 ) -> void:
 	if not _peers.has(peer_id):
 		return
-	var msg := {"id": id}
+	var msg: Dictionary = {"id": id}
 	if error.is_empty():
 		msg.result = result
 	else:

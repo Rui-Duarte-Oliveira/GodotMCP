@@ -154,7 +154,7 @@ export function parseGutOutput(raw: string): Map<string, string[]> {
   for (const line of stripAnsi(raw).replace(/\r/g, "").split("\n")) {
     const test = /^\* (test_\w+)/.exec(line);
     if (/^\d+\/\d+ passed\.|^=+$/.test(line)) id = undefined;
-    else if (/^res:\/\/.+\.gd\s*$/.test(line)) {
+    else if (/^res:\/\/.+\.gd\s*$/i.test(line)) {
       script = line.trim();
       id = undefined;
     } else if (test && script) id = `${script}::${test[1]}`;

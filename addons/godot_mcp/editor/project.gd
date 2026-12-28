@@ -9,7 +9,7 @@ const PROJECT := "res://project.godot"
 
 var ctx: McpContext
 # project.godot as the editor last read or saved it here.
-var _disk := ""
+var _disk: String = ""
 
 
 func setup() -> void:
@@ -27,11 +27,11 @@ func methods() -> Dictionary:
 
 
 func get_setting(p: Dictionary) -> Variant:
-	var key := str(p.get("key", ""))
+	var key: String = str(p.get("key", ""))
 	if not ProjectSettings.has_setting(key):
 		return {"key": key, "value": null, "set": false}
 	var value: Variant = ProjectSettings.get_setting(key)
-	var out := {"key": key, "value": ctx.out(value)}
+	var out: Dictionary = {"key": key, "value": ctx.out(value)}
 	if (
 		ProjectSettings.property_can_revert(key)
 		and value == ProjectSettings.property_get_revert(key)
@@ -46,7 +46,7 @@ func set_settings(p: Dictionary) -> Variant:
 	var changes: Array = p.get("settings", [])
 	var parsed: Array = []
 	for item: Dictionary in changes:
-		var key := str(item.get("key", ""))
+		var key: String = str(item.get("key", ""))
 		var raw: Variant = item.get("value")
 		var value: Variant = null
 		if raw != null:
@@ -57,7 +57,7 @@ func set_settings(p: Dictionary) -> Variant:
 			ProjectSettings.get_setting(key) if ProjectSettings.has_setting(key) else null
 		)
 		parsed.append([key, value, old])
-	var ur := ctx.begin(str(p.get("what", "project settings")))
+	var ur: EditorUndoRedoManager = ctx.begin(str(p.get("what", "project settings")))
 	# One call per direction: batch undo runs ops in reverse, and the save must follow the restore.
 	ur.add_do_method(self, "_apply", parsed.map(func(c: Array) -> Array: return [c[0], c[1]]))
 	ur.add_undo_method(self, "_apply", parsed.map(func(c: Array) -> Array: return [c[0], c[2]]))
@@ -67,13 +67,13 @@ func set_settings(p: Dictionary) -> Variant:
 
 func autoload(p: Dictionary) -> Variant:
 	_take_outside_edits()
-	var name := str(p.get("name", ""))
-	var key := "autoload/" + name
-	var path := str(p.get("path", ""))
+	var name: String = str(p.get("name", ""))
+	var key: String = "autoload/" + name
+	var path: String = str(p.get("path", ""))
 	var old: Variant = (
 		ProjectSettings.get_setting(key) if ProjectSettings.has_setting(key) else null
 	)
-	var ur := ctx.begin("autoload " + name)
+	var ur: EditorUndoRedoManager = ctx.begin("autoload " + name)
 	if bool(p.get("remove", false)):
 		ur.add_do_method(self, "_autoload", name, "", false)
 		ur.add_undo_method(self, "_apply", [[key, old]])
@@ -92,9 +92,9 @@ func autoload(p: Dictionary) -> Variant:
 
 func plugin_enabled(p: Dictionary) -> Variant:
 	_take_outside_edits()
-	var path := str(p.get("path", ""))
-	var enabled := bool(p.get("enabled", true))
-	var ur := ctx.begin(("enable " if enabled else "disable ") + path.get_base_dir().get_file())
+	var path: String = str(p.get("path", ""))
+	var enabled: bool = bool(p.get("enabled", true))
+	var ur: EditorUndoRedoManager = ctx.begin(("enable " if enabled else "disable ") + path.get_base_dir().get_file())
 	ur.add_do_method(self, "_plugin", path, enabled)
 	ur.add_undo_method(self, "_plugin", path, not enabled)
 	ctx.commit(PROJECT)
@@ -111,13 +111,13 @@ func plugin_enabled(p: Dictionary) -> Variant:
 ## Applies project.godot from disk to the in-memory ProjectSettings (after a revert), so the editor
 ## does not save the old values back over the restored file.
 func reload(p: Dictionary) -> Variant:
-	var cfg := ConfigFile.new()
+	var cfg: ConfigFile = ConfigFile.new()
 	if cfg.load(PROJECT) != OK:
 		return ctx.err("Cannot read project.godot.")
-	var in_file := {}
+	var in_file: Dictionary = {}
 	var changed: Array = []
-	for section in cfg.get_sections():
-		for key in cfg.get_section_keys(section):
+	for section: String in cfg.get_sections():
+		for key: String in cfg.get_section_keys(section):
 			var full: String = key if section.is_empty() else section + "/" + key
 			# Godot writes this line itself; as a setting it would be saved a second time.
 			if full == "config_version":
@@ -129,7 +129,7 @@ func reload(p: Dictionary) -> Variant:
 			if not ProjectSettings.has_setting(full) or ProjectSettings.get_setting(full) != value:
 				ProjectSettings.set_setting(full, value)
 				changed.append(full)
-	for prop in ProjectSettings.get_property_list():
+	for prop: Dictionary in ProjectSettings.get_property_list():
 		var name: String = prop.name
 		if in_file.has(name) or not (int(prop.usage) & PROPERTY_USAGE_STORAGE):
 			continue
@@ -200,9 +200,9 @@ func _sync_plugins(wanted: Variant) -> void:
 	var have: PackedStringArray = ProjectSettings.get_setting(
 		"editor_plugins/enabled", PackedStringArray()
 	)
-	for path in have:
+	for path: String in have:
 		if not want.has(path) and not path.contains("/godot_mcp/"):
 			EditorInterface.set_plugin_enabled(path, false)
-	for path in want:
+	for path: String in want:
 		if not have.has(path):
 			EditorInterface.set_plugin_enabled(path, true)

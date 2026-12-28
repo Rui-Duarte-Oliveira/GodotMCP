@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { Ctx } from "../context.ts";
+import { type Ctx, warnOutdated } from "../context.ts";
 import { fail } from "../errors.ts";
 import { execHeadless } from "../exec/headless.ts";
 import { precheckSnippet } from "../exec/precheck.ts";
@@ -44,6 +44,16 @@ function bindingsHint(error: Error, bindings: string): never {
   fail(`${m[1]}; a snippet is not a node; use the bindings ${bindings}.`);
 }
 
+function scriptPath(ctx: Ctx, file: string): string {
+  try {
+    return ctx.project.normalize(file);
+  } catch {
+    fail(
+      `${file} is outside the project; pass the script's text as code, or save it under user:// and pass that path as file.`,
+    );
+  }
+}
+
 export default defineTool({
   name: "godot_exec",
   toolset: "core",
@@ -51,13 +61,15 @@ export default defineTool({
     "Run GDScript or a file's run() in the editor (@tool, default), a running game or a fresh headless Godot. Returns the value and output.",
   actions: {
     run: {
-      desc: 'Pass a run() body with top-level func helpers, a single expression or a script file. Editor bindings are editor, scene and tree. Games expose tree, scene and root. Headless runs load autoloads and expose tree, root and args. Type Variant results explicitly, e.g. `var hud: Control = scene.get_node("UI/HUD") as Control`. Arrays and dictionaries return as JSON. Editor runs list resources and scenes changed during execution, including outside edits. Headless runs bypass the edit queue. Avoid writing files others are editing. Game snippets and commands run in order per game. Headless runs list files changed during execution and restore existing .tres and .tscn header UIDs on ResourceSaver saves (4.6+).',
+      desc: 'Pass a run() body with top-level func helpers, a single expression or a script file. Editor bindings are editor, scene and tree. Games expose tree, scene and root. Headless runs load autoloads and expose tree, root and args. Type Variant results explicitly, e.g. `var hud: Control = scene.get_node("UI/HUD") as Control`. Arrays and dictionaries return as JSON. Editor runs list resources and scenes changed during execution, including outside edits. Headless runs bypass the edit queue. Do not let them write while anything else changes the project. Game snippets and commands run in order per game. Headless runs list files changed during execution. Their ResourceSaver saves keep the UIDs in .tres and .tscn files, but drop UIDs from .res and .scn files; save those in the editor.',
       params: {
         code: z.string().optional().describe("GDScript statements or one expression"),
         file: z
           .string()
           .optional()
-          .describe("res:// script to run instead of code: its run() (declare var editor/scene/tree to get them)"),
+          .describe(
+            "res:// or user:// script to run instead of code: its run() (declare var editor/scene/tree to get them)",
+          ),
         target: z
           .enum(["editor", "game", "headless"])
           .optional()
@@ -81,7 +93,7 @@ export default defineTool({
           fail("Pass code (GDScript statements) or file (a res:// script with func run()), not both.");
         if (target !== "headless" && (args || env)) fail('args and env apply to target: "headless".');
         const runId = target === "game" ? run : undefined;
-        const params = file !== undefined ? { file: ctx.project.normalize(file) } : { code };
+        const params = file !== undefined ? { file: scriptPath(ctx, file) } : { code };
         // Environment values can be secrets: only their names are logged.
         const names = Object.keys(env ?? {});
         let extra = "";
@@ -121,8 +133,9 @@ export default defineTool({
         const paths = modified.map((abs) => ctx.project.res(abs));
         // The editor's resource cache still holds the old copies; a later load() would return them.
         const changed = await ctx.editor
-          .call<{ conflicts?: string[] }>("files.changed", { paths, refresh_cache: true })
-          .catch(() => ({ conflicts: [] }));
+          .call<{ conflicts?: string[]; outdated?: string[] }>("files.changed", { paths, refresh_cache: true })
+          .catch(() => ({ conflicts: [], outdated: [] }));
+        warnOutdated(changed.outdated);
         const out: Record<string, unknown> = {
           ...result,
           changed: modified.slice(0, 20).map((abs) => describeChange(ctx, abs)),

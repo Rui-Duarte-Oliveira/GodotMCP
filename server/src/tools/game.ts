@@ -158,9 +158,9 @@ export default defineTool({
       run: (a, ctx) => game(ctx, "game.near", a),
     },
     reload: {
-      desc: "Hot-reload changed scripts, shaders and resources since startup or the last reload, or the given paths. Existing instances keep their property values even when exported defaults change. Scenes apply to new instances.",
+      desc: "Hot-reload changed shaders and resources since startup or the last reload, or the given paths. Scenes apply to new instances. A changed script the game already uses needs a new run.",
       params: { run, paths: z.array(z.string()).optional() },
-      example: { paths: ["res://world/weather.gd", "res://world/fog.gdshader"] },
+      example: { paths: ["res://world/fog.gdshader"] },
       run: (a, ctx) => game(ctx, "game.reload", a, 120000),
     },
     locale: {

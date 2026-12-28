@@ -10,7 +10,7 @@ const MAX_LOG := 5000
 
 var ctx: McpContext
 ## session_id -> output entries the game forwarded, kept for agents that connect later.
-var _logs := {}
+var _logs: Dictionary = {}
 
 
 func methods() -> Dictionary:
@@ -48,7 +48,7 @@ func play(p: Dictionary) -> Variant:
 				% EditorInterface.get_playing_scene()
 			)
 		)
-	var scene := str(p.get("scene", ""))
+	var scene: String = str(p.get("scene", ""))
 	if scene.is_empty():
 		if str(ProjectSettings.get_setting("application/run/main_scene", "")).is_empty():
 			return ctx.err('The project has no main scene; pass scene: "res://….tscn".')
@@ -60,10 +60,10 @@ func play(p: Dictionary) -> Variant:
 	var args: Array = p.get("args", [])
 	var old_args: String = ProjectSettings.get_setting(RUN_ARGS, "")
 	if not args.is_empty():
-		var joined := " ".join(PackedStringArray(args))
+		var joined: String = " ".join(PackedStringArray(args))
 		# Only a standalone "--" separates user args; "--server=…" is an ordinary argument.
-		var has_separator := old_args.split(" ", false).has("--")
-		var combined := (
+		var has_separator: bool = old_args.split(" ", false).has("--")
+		var combined: String = (
 			"%s %s" % [old_args, joined] if has_separator else "%s -- %s" % [old_args, joined]
 		)
 		ProjectSettings.set_setting(RUN_ARGS, combined.strip_edges())
@@ -91,12 +91,12 @@ func play(p: Dictionary) -> Variant:
 
 ## Waits until the runtime helper of the game just played has said hello.
 func wait_for_game(p: Dictionary) -> Variant:
-	var tree := Engine.get_main_loop() as SceneTree
-	var deadline := Time.get_ticks_msec() + int(p.get("timeout_ms", 30000))
-	var session := -1
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var deadline: int = Time.get_ticks_msec() + int(p.get("timeout_ms", 30000))
+	var session: int = -1
 	while Time.get_ticks_msec() < deadline:
 		if not EditorInterface.is_playing_scene():
-			var message := (
+			var message: String = (
 				"The game stopped right after starting; check godot_logs"
 				+ " and the editor's Output panel."
 			)
@@ -111,15 +111,15 @@ func wait_for_game(p: Dictionary) -> Variant:
 
 
 func stop(p: Dictionary) -> Variant:
-	var session := int(p.get("session", -1))
+	var session: int = int(p.get("session", -1))
 	if (
 		not EditorInterface.is_playing_scene()
 		or (session >= 0 and ctx.debugger.state(session) == "stopped")
 	):
 		return {"stopped": false}
 	EditorInterface.stop_playing_scene()
-	var tree := Engine.get_main_loop() as SceneTree
-	var deadline := Time.get_ticks_msec() + 10000
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var deadline: int = Time.get_ticks_msec() + 10000
 	while EditorInterface.is_playing_scene() and Time.get_ticks_msec() < deadline:
 		await tree.process_frame
 	return {"stopped": not EditorInterface.is_playing_scene()}
@@ -144,12 +144,12 @@ func list(_p: Dictionary) -> Variant:
 
 ## Whether a session (default the newest) is stopped, and why: {session, stopped, reason, stack, …}.
 func break_state(p: Dictionary) -> Variant:
-	var session := int(p.get("session", -1))
+	var session: int = int(p.get("session", -1))
 	if session < 0:
 		session = ctx.debugger.newest_session()
 	if session < 0:
 		return ctx.err("No game started from the editor is running.")
-	var out := {"session": session, "stopped": ctx.debugger.state(session) == "breaked"}
+	var out: Dictionary = {"session": session, "stopped": ctx.debugger.state(session) == "breaked"}
 	if out.stopped:
 		await ctx.debugger.wait_stack(session)
 		out.merge(ctx.debugger.break_info(session))
@@ -158,7 +158,7 @@ func break_state(p: Dictionary) -> Variant:
 
 ## Continues a stopped game through the editor's debugger (works without a godot_debug session).
 func resume(p: Dictionary) -> Variant:
-	var session := int(p.get("session", -1))
+	var session: int = int(p.get("session", -1))
 	if session < 0:
 		session = ctx.debugger.newest_session()
 	if session < 0 or ctx.debugger.state(session) != "breaked":

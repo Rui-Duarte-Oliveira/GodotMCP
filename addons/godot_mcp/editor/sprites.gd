@@ -23,11 +23,11 @@ func read(p: Dictionary) -> Variant:
 	if not t.res is SpriteFrames:
 		return ctx.err("%s is a %s, not SpriteFrames." % [t.label, t.res.get_class()])
 	var sf: SpriteFrames = t.res
-	var out := {}
-	for name in sf.get_animation_names():
+	var out: Dictionary = {}
+	for name: String in sf.get_animation_names():
 		var textures: Array = []
-		for i in sf.get_frame_count(name):
-			var tex := sf.get_frame_texture(name, i)
+		for i: int in sf.get_frame_count(name):
+			var tex: Texture2D = sf.get_frame_texture(name, i)
 			textures.append(
 				(
 					Common.summary(tex)
@@ -47,20 +47,20 @@ func read(p: Dictionary) -> Variant:
 
 ## Adds or replaces one animation of the SpriteFrames at `path` (created if missing) and saves it.
 func frames(p: Dictionary) -> Variant:
-	var path := ctx.normalize_path(str(p.path))
+	var path: String = ctx.normalize_path(str(p.path))
 	var textures: Variant = _textures(p)
 	if ctx.is_err(textures):
 		return textures
 	if textures.is_empty():
 		return ctx.err("No frames found; check the folder, grid or regions.")
-	var name := StringName(str(p.get("animation", "default")))
-	var exists := ResourceLoader.exists(path)
+	var name: StringName = StringName(str(p.get("animation", "default")))
+	var exists: bool = ResourceLoader.exists(path)
 	var sf: SpriteFrames = load(path) if exists else SpriteFrames.new()
 	if not sf is SpriteFrames:
 		return ctx.err("%s is not a SpriteFrames resource." % path)
 	var before: Array = sf.get("animations")
 	var after: Array = []
-	for entry in before:
+	for entry: Dictionary in before:
 		if (
 			entry.name == name
 			or not exists and entry.name == &"default" and entry.frames.is_empty()
@@ -79,7 +79,7 @@ func frames(p: Dictionary) -> Variant:
 		}
 	)
 	if exists:
-		var ur := ctx.begin("sprite frames %s:%s" % [path, name], sf)
+		var ur: EditorUndoRedoManager = ctx.begin("sprite frames %s:%s" % [path, name], sf)
 		ur.add_do_property(sf, "animations", after)
 		ur.add_undo_property(sf, "animations", before)
 		ctx.commit(path)
@@ -106,10 +106,10 @@ func atlas(p: Dictionary) -> Variant:
 	var sheet: Variant = _texture(str(p.get("sheet", "")))
 	if ctx.is_err(sheet):
 		return sheet
-	var created := 0
-	var updated := 0
-	for item in p.get("items", []):
-		var path := ctx.normalize_path(str(item.path))
+	var created: int = 0
+	var updated: int = 0
+	for item: Dictionary in p.get("items", []):
+		var path: String = ctx.normalize_path(str(item.path))
 		var at: AtlasTexture = null
 		if ResourceLoader.exists(path):
 			var existing: Resource = load(path)
@@ -144,7 +144,7 @@ func atlas(p: Dictionary) -> Variant:
 func _textures(p: Dictionary) -> Variant:
 	var out: Array = []
 	if p.has("textures"):
-		for tp in p.textures:
+		for tp: String in p.textures:
 			var tex: Variant = _texture(str(tp))
 			if ctx.is_err(tex):
 				return tex
@@ -154,7 +154,7 @@ func _textures(p: Dictionary) -> Variant:
 	if ctx.is_err(sheet):
 		return sheet
 	if p.has("cells"):
-		for cell in p.cells:
+		for cell: Dictionary in p.cells:
 			var made: Variant = _atlas_texture(sheet, cell)
 			if ctx.is_err(made):
 				return made
@@ -166,21 +166,21 @@ func _textures(p: Dictionary) -> Variant:
 ## Frames cut from a grid of hframes × vframes cells inside `region` of the sheet.
 func _grid_textures(sheet: Texture2D, p: Dictionary) -> Variant:
 	var out: Array = []
-	var area := Rect2(Vector2.ZERO, sheet.get_size())
+	var area: Rect2 = Rect2(Vector2.ZERO, sheet.get_size())
 	if p.has("region"):
 		var parsed: Dictionary = ctx.parse(p.region, TYPE_RECT2)
 		if ctx.is_err(parsed):
 			return parsed
 		area = parsed.value
-	var h := maxi(1, int(p.get("hframes", 1)))
-	var v := maxi(1, int(p.get("vframes", 1)))
-	var size := Vector2(area.size.x / h, area.size.y / v)
+	var h: int = maxi(1, int(p.get("hframes", 1)))
+	var v: int = maxi(1, int(p.get("vframes", 1)))
+	var size: Vector2 = Vector2(area.size.x / h, area.size.y / v)
 	var picks: Array = p.get("frames", range(h * v))
-	for index in picks:
-		var i := int(index)
+	for index: int in picks:
+		var i: int = int(index)
 		if i < 0 or i >= h * v:
 			return ctx.err("Frame %d is outside the %d×%d grid." % [i, h, v])
-		var at := AtlasTexture.new()
+		var at: AtlasTexture = AtlasTexture.new()
 		at.atlas = sheet
 		at.region = Rect2(area.position + Vector2(i % h, i / h) * size, size)
 		out.append(at)
@@ -202,9 +202,9 @@ func _texture(path: String) -> Variant:
 
 
 func _atlas_texture(sheet: Texture2D, cell: Dictionary) -> Variant:
-	var at := AtlasTexture.new()
+	var at: AtlasTexture = AtlasTexture.new()
 	at.atlas = sheet
-	for key in ["region", "margin"]:
+	for key: String in ["region", "margin"]:
 		if cell.has(key):
 			var parsed: Dictionary = ctx.parse(cell[key], TYPE_RECT2)
 			if ctx.is_err(parsed):

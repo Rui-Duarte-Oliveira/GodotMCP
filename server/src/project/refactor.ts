@@ -80,7 +80,7 @@ function clip(line: string): string {
 }
 
 const scenes = (index: ProjectIndex) => index.files.filter((f) => /\.(tscn|tres)$/.test(f));
-export const scripts = (index: ProjectIndex) => index.files.filter((f) => f.endsWith(".gd"));
+export const scripts = (index: ProjectIndex) => index.files.filter((f) => ext(f) === "gd");
 
 function extTarget(index: ProjectIndex, e: { path?: string; uid?: string } | undefined): string | undefined {
   if (!e) return undefined;
@@ -205,7 +205,7 @@ function renameNodeInScene(
         if (/^tracks\/\d+\/path$/.test(p.key)) fixNodePaths(animBase.get(s.attrs.id!)!, p.line, p.end);
     }
   }
-  return [...scriptOf].filter(([, script]) => script.endsWith(".gd")).map(([base, script]) => [script, base]);
+  return [...scriptOf].filter(([, script]) => ext(script) === "gd").map(([base, script]) => [script, base]);
 }
 
 const NODE_REFS =
@@ -406,7 +406,7 @@ function scriptedSections(
 
 export function scriptFile(ctx: Ctx, index: ProjectIndex, path: string): string {
   const res = ctx.project.normalize(path);
-  if (!res.endsWith(".gd")) fail(`${res} is not a GDScript file.`);
+  if (ext(res) !== "gd") fail(`${res} is not a GDScript file.`);
   if (!index.exists(res)) fail(`${res} does not exist.`);
   return res;
 }

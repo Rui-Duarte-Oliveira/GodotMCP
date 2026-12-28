@@ -12,11 +12,11 @@ func methods() -> Dictionary:
 
 
 func wait_seconds(p: Dictionary) -> Variant:
-	var seconds := float(p.get("seconds", 0.0))
+	var seconds: float = float(p.get("seconds", 0.0))
 	if seconds <= 0.0 or seconds > MAX_SECONDS:
 		return rt.err("seconds must be above 0 and at most %d." % int(MAX_SECONDS))
-	var start_frame := Engine.get_process_frames()
-	var start_ms := Time.get_ticks_msec()
+	var start_frame: int = Engine.get_process_frames()
+	var start_ms: int = Time.get_ticks_msec()
 	await rt.get_tree().create_timer(seconds, true, false, true).timeout
 	return {
 		"waited": snappedf((Time.get_ticks_msec() - start_ms) / 1000.0, 0.01),

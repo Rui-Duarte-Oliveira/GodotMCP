@@ -33,14 +33,14 @@ func read(p: Dictionary) -> Variant:
 			"properties": Common.props(ctx, t.res, bool(p.get("verbose", false))),
 		}
 	var theme: Theme = t.res
-	var types := {}
-	for type in theme.get_type_list():
+	var types: Dictionary = {}
+	for type: String in theme.get_type_list():
 		if p.has("type") and str(p.type) != type:
 			continue
-		var entry := {}
-		for kind in KINDS.size():
-			var items := {}
-			for name in theme.get_theme_item_list(kind, type):
+		var entry: Dictionary = {}
+		for kind: int in KINDS.size():
+			var items: Dictionary = {}
+			for name: String in theme.get_theme_item_list(kind, type):
 				var value: Variant = theme.get_theme_item(kind, name, type)
 				items[name] = (
 					Common.summary(value)
@@ -52,11 +52,11 @@ func read(p: Dictionary) -> Variant:
 				)
 			if not items.is_empty():
 				entry[KIND_LISTS[kind]] = items
-		var base := theme.get_type_variation_base(type)
+		var base: StringName = theme.get_type_variation_base(type)
 		if not str(base).is_empty():
 			entry.variation_of = str(base)
 		types[type] = entry
-	var out := {"types": types}
+	var out: Dictionary = {"types": types}
 	if theme.default_font != null:
 		out.default_font = ctx.out(theme.default_font)
 	if theme.default_font_size > 0:
@@ -70,12 +70,12 @@ func set_item(p: Dictionary) -> Variant:
 	if ctx.is_err(t):
 		return t
 	var theme: Theme = t.res
-	var type := str(p.get("type", ""))
+	var type: String = str(p.get("type", ""))
 	var raw: Variant = p.get("value")
 	if type.is_empty():
 		return ctx.err('Pass type: the theme type, like "Button".')
 	if str(p.get("kind", "")) == "variation":
-		var ur := ctx.begin("theme %s variation" % type, theme)
+		var ur: EditorUndoRedoManager = ctx.begin("theme %s variation" % type, theme)
 		ur.add_do_method(theme, "set_type_variation", type, str(raw) if raw != null else "")
 		ur.add_undo_method(theme, "set_type_variation", type, theme.get_type_variation_base(type))
 		ctx.commit(ctx.file_of(theme))
@@ -97,12 +97,12 @@ func edit(p: Dictionary) -> Variant:
 	if res is Theme and p.has("name"):
 		var theme: Theme = res
 		var found: Resource = null
-		for kind in [Theme.DATA_TYPE_STYLEBOX, Theme.DATA_TYPE_FONT, Theme.DATA_TYPE_ICON]:
+		for kind: Theme.DataType in [Theme.DATA_TYPE_STYLEBOX, Theme.DATA_TYPE_FONT, Theme.DATA_TYPE_ICON]:
 			if theme.has_theme_item(kind, str(p.name), str(p.get("type", ""))):
 				found = theme.get_theme_item(kind, str(p.name), str(p.get("type", "")))
 				break
 		if found == null:
-			var message := (
+			var message: String = (
 				'%s has no stylebox, font or icon "%s" for type "%s"; add one with action "set".'
 				% [label, p.name, p.get("type", "")]
 			)
@@ -114,7 +114,7 @@ func edit(p: Dictionary) -> Variant:
 		return parsed
 	if parsed.is_empty():
 		return ctx.err("Pass values: {property: value} to change.")
-	var ur := ctx.begin(
+	var ur: EditorUndoRedoManager = ctx.begin(
 		"edit %s" % label,
 		EditorInterface.get_edited_scene_root() if p.has("node") and not p.has("path") else holder
 	)
@@ -128,7 +128,7 @@ func edit(p: Dictionary) -> Variant:
 
 ## Theme → theme; LabelSettings → label_settings; with name a StyleBox/Font/Texture/size override.
 func apply(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
@@ -137,8 +137,8 @@ func apply(p: Dictionary) -> Variant:
 	if ctx.is_err(parsed):
 		return parsed
 	var value: Variant = parsed.value
-	var prop := ""
-	var name := str(p.get("name", ""))
+	var prop: String = ""
+	var name: String = str(p.get("name", ""))
 	if not name.is_empty():
 		if value is StyleBox:
 			prop = "theme_override_styles/" + name
@@ -165,7 +165,7 @@ func apply(p: Dictionary) -> Variant:
 		return ctx.err(
 			"%s (%s) has no %s%s." % [p.node, n.get_class(), prop, Common.did_you_mean(n, prop)]
 		)
-	var ur := ctx.begin("apply %s to %s" % [prop, p.node], root)
+	var ur: EditorUndoRedoManager = ctx.begin("apply %s to %s" % [prop, p.node], root)
 	ur.add_do_property(n, prop, value)
 	ur.add_undo_property(n, prop, n.get(prop))
 	ctx.commit(root.scene_file_path)
@@ -177,17 +177,17 @@ func overrides(p: Dictionary) -> Variant:
 	var root: Variant = ctx.scene_root(str(p.get("scene", "")))
 	if ctx.is_err(root):
 		return root
-	var out := {}
+	var out: Dictionary = {}
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_front()
 		stack.append_array(n.get_children())
 		if n != root and n.owner != root:
 			continue
-		var found := {}
-		for info in n.get_property_list():
-			var name := str(info.name)
-			var is_override := name.begins_with("theme_override_")
+		var found: Dictionary = {}
+		for info: Dictionary in n.get_property_list():
+			var name: String = str(info.name)
+			var is_override: bool = name.begins_with("theme_override_")
 			if not (is_override or name in ["theme", "theme_type_variation", "label_settings"]):
 				continue
 			var value: Variant = n.get(name)
@@ -216,14 +216,14 @@ func overrides(p: Dictionary) -> Variant:
 ## Sets or clears one item (kind is not "variation") of the theme `t` from _theme().
 func _set_theme_item(t: Dictionary, type: String, p: Dictionary) -> Variant:
 	var theme: Theme = t.res
-	var name := str(p.get("name", ""))
+	var name: String = str(p.get("name", ""))
 	var raw: Variant = p.get("value")
-	var kind := Common.enum_value(KINDS, p.get("kind", ""))
+	var kind: int = Common.enum_value(KINDS, p.get("kind", ""))
 	if kind < 0:
 		return ctx.err("kind must be one of %s or variation." % ", ".join(KINDS))
 	if name.is_empty():
 		return ctx.err('Pass name: the item name, like "font_color" or "normal".')
-	var had := theme.has_theme_item(kind, name, type)
+	var had: bool = theme.has_theme_item(kind, name, type)
 	var old: Variant = theme.get_theme_item(kind, name, type) if had else null
 	var value: Variant = null
 	if raw == null and not had:
@@ -232,7 +232,7 @@ func _set_theme_item(t: Dictionary, type: String, p: Dictionary) -> Variant:
 		value = _item_value(kind, raw)
 		if ctx.is_err(value):
 			return value
-	var ur := ctx.begin("theme %s/%s/%s" % [type, KIND_LISTS[kind], name], theme)
+	var ur: EditorUndoRedoManager = ctx.begin("theme %s/%s/%s" % [type, KIND_LISTS[kind], name], theme)
 	if value == null:
 		ur.add_do_method(theme, "clear_theme_item", kind, name, type)
 	else:

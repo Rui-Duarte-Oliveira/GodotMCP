@@ -9,7 +9,7 @@ const McpRuntimeCore := preload("res://addons/godot_mcp/runtime/runtime.gd")
 const LOGGER_SOURCE := (
 	"""extends Logger
 
-var mutex := Mutex.new()
+var mutex: Mutex = Mutex.new()
 var items: Array = []
 
 
@@ -26,8 +26,8 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 		for i: int in bt.get_frame_count():
 			stack.append("%s (%s:%d)" % [bt.get_frame_function(i), bt.get_frame_file(i), """
 	+ """bt.get_frame_line(i)])
-	var text := rationale if not rationale.is_empty() else code
-	var entry := {"level": "warning" if error_type == 1 else "error", "text": text}
+	var text: String = rationale if not rationale.is_empty() else code
+	var entry: Dictionary = {"level": "warning" if error_type == 1 else "error", "text": text}
 	if stack.is_empty():
 		stack.append("%s (%s:%d)" % [function, file, line])
 	entry.stack = stack
@@ -38,7 +38,7 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 
 func take() -> Array:
 	mutex.lock()
-	var out := items
+	var out: Array = items
 	items = []
 	mutex.unlock()
 	return out
@@ -58,7 +58,7 @@ func setup() -> void:
 		return
 	if not ClassDB.class_exists("Logger") or not OS.has_method("add_logger"):
 		return
-	var script := GDScript.new()
+	var script: GDScript = GDScript.new()
 	script.source_code = LOGGER_SOURCE
 	if script.reload() != OK:
 		return

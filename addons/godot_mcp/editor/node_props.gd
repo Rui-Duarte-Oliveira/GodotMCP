@@ -17,13 +17,13 @@ var ctx: McpContext
 
 ## res:// path of the scene `root` inherits from, or "".
 static func inherited_base(root: Node) -> String:
-	var own := root.scene_file_path
+	var own: String = root.scene_file_path
 	if own.is_empty() or not ResourceLoader.exists(own):
 		return ""
 	var packed: Variant = load(own)
 	if not packed is PackedScene:
 		return ""
-	var state := (packed as PackedScene).get_state()
+	var state: SceneState = (packed as PackedScene).get_state()
 	if state.get_node_count() == 0:
 		return ""
 	var base: PackedScene = state.get_node_instance(0)
@@ -35,7 +35,7 @@ static func _is_node_class(like: Array) -> bool:
 	var script: Variant = like.get_typed_script()
 	if script is Script:
 		return ClassDB.is_parent_class((script as Script).get_instance_base_type(), "Node")
-	var cls := like.get_typed_class_name()
+	var cls: StringName = like.get_typed_class_name()
 	return ClassDB.class_exists(cls) and (cls == "Node" or ClassDB.is_parent_class(cls, "Node"))
 
 
@@ -66,21 +66,21 @@ func methods() -> Dictionary:
 
 
 func get_props(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
 	var n: Node = t[1]
-	var prop := str(p.get("property", ""))
+	var prop: String = str(p.get("property", ""))
 	if not prop.is_empty():
-		var info := _info(root, n, prop, false)
+		var info: Dictionary = _info(root, n, prop, false)
 		if ctx.is_err(info):
 			return info
 		return {"value": ctx.out(n.get_indexed(NodePath(prop)))}
 	ctx.check_script(n)
-	var cache := {}
-	var props := {}
-	for info in n.get_property_list():
+	var cache: Dictionary = {}
+	var props: Dictionary = {}
+	for info: Dictionary in n.get_property_list():
 		if (
 			not info.usage & PROPERTY_USAGE_STORAGE
 			or info.usage & SKIP_USAGE
@@ -92,7 +92,7 @@ func get_props(p: Dictionary) -> Variant:
 		if fallback is Dictionary and fallback.has("_none") or not _same(value, fallback):
 			props[info.name] = ctx.out(value)
 	_free_cache(cache)
-	var out := {"type": n.get_class(), "props": props}
+	var out: Dictionary = {"type": n.get_class(), "props": props}
 	if n.get_script() != null:
 		out.script = (n.get_script() as Script).resource_path
 	if not n.scene_file_path.is_empty() and n != root:
@@ -101,18 +101,18 @@ func get_props(p: Dictionary) -> Variant:
 
 
 func set_prop(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
 	var n: Node = t[1]
-	var prop := str(p.get("property", ""))
-	var info := _info(root, n, prop)
+	var prop: String = str(p.get("property", ""))
+	var info: Dictionary = _info(root, n, prop)
 	if ctx.is_err(info):
 		return info
 	if info.usage & PROPERTY_USAGE_READ_ONLY:
 		return ctx.err("%s is read-only." % prop)
-	var parsed := _parse(root, n, prop, info, p.get("value"))
+	var parsed: Dictionary = _parse(root, n, prop, info, p.get("value"))
 	if parsed.has("_error"):
 		return ctx.err(parsed._error)
 	if (
@@ -126,20 +126,20 @@ func set_prop(p: Dictionary) -> Variant:
 
 
 func reset_prop(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
 	var n: Node = t[1]
-	var prop := str(p.get("property", ""))
+	var prop: String = str(p.get("property", ""))
 	if prop.contains(":"):
 		return ctx.err(
 			'Reset a whole property ("%s"), not a sub-property.' % prop.get_slice(":", 0)
 		)
-	var info := _info(root, n, prop)
+	var info: Dictionary = _info(root, n, prop)
 	if ctx.is_err(info):
 		return info
-	var cache := {}
+	var cache: Dictionary = {}
 	var fallback: Variant = default_value(root, n, prop, cache)
 	_free_cache(cache)
 	if fallback is Dictionary and fallback.has("_none"):
@@ -157,8 +157,11 @@ func set_many(p: Dictionary) -> Variant:
 		return plan
 	var count: int = plan.edits.size()
 	if count > 0 and not bool(p.get("dry_run", false)):
-		var ur := ctx.begin("set %s on %d nodes" % [p.property, count], root)
-		for edit in plan.edits:
+		var kept: Dictionary = _check_kept(root, str(p.property), plan.edits)
+		if ctx.is_err(kept):
+			return kept
+		var ur: EditorUndoRedoManager = ctx.begin("set %s on %d nodes" % [p.property, count], root)
+		for edit: Array in plan.edits:
 			ur.add_do_method(edit[0], "set_indexed", NodePath(str(p.property)), edit[1])
 			ur.add_undo_method(
 				edit[0],
@@ -173,44 +176,47 @@ func set_many(p: Dictionary) -> Variant:
 ## The same on a scene file that is not open: loads it, sets, and packs it into a temporary
 ## file that the server copies over the original (so the write gets a backup).
 func set_many_file(p: Dictionary) -> Variant:
-	var path := ctx.normalize_path(str(p.get("scene", "")))
+	var path: String = ctx.normalize_path(str(p.get("scene", "")))
 	var packed: Variant = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	if not packed is PackedScene:
 		return ctx.err("%s is not a loadable scene." % path)
 	var root: Node = (packed as PackedScene).instantiate(PackedScene.GEN_EDIT_STATE_MAIN)
 	if root == null:
 		return ctx.err("%s failed to instantiate; open it in the editor to see the error." % path)
-	var plan := _plan(root, p)
-	var out := plan if ctx.is_err(plan) else _edit_scene_copy(root, path, p, plan)
+	var plan: Dictionary = _plan(root, p)
+	var out: Dictionary = plan if ctx.is_err(plan) else _edit_scene_copy(root, path, p, plan)
 	root.free()
 	return out
 
 
 func _edit_scene_copy(root: Node, path: String, p: Dictionary, plan: Dictionary) -> Dictionary:
-	var out := _summary(plan)
+	var out: Dictionary = _summary(plan)
 	if plan.edits.is_empty():
 		return out
-	var binary := path.get_extension().to_lower() == "scn"
-	var uid := ResourceLoader.get_resource_uid(path) if binary else ResourceUID.INVALID_ID
+	var binary: bool = path.get_extension().to_lower() == "scn"
+	var uid: int = ResourceLoader.get_resource_uid(path) if binary else ResourceUID.INVALID_ID
 	if uid != ResourceUID.INVALID_ID and not ResourceSaver.has_method("set_uid"):
 		return ctx.err("Open %s in the editor to preserve its UID on this Godot version." % path)
 	if bool(p.get("dry_run", false)):
 		return out
-	for edit in plan.edits:
+	var kept: Dictionary = _check_kept(root, str(p.property), plan.edits)
+	if ctx.is_err(kept):
+		return kept
+	for edit: Array in plan.edits:
 		(edit[0] as Node).set_indexed(NodePath(str(p.property)), edit[1])
-	var result := PackedScene.new()
-	var error := result.pack(root)
+	var result: PackedScene = PackedScene.new()
+	var error: Error = result.pack(root)
 	if error != OK:
 		return ctx.err("Could not pack %s (%s)." % [path, error_string(error)])
 
 	DirAccess.make_dir_recursive_absolute(TMP_DIR)
-	var tmp := "%s/set_many_%d" % [TMP_DIR, Time.get_ticks_usec()]
+	var tmp: String = "%s/set_many_%d" % [TMP_DIR, Time.get_ticks_usec()]
 	if binary:
 		# Older servers read every temporary file as UTF-8.
 		if not p.has("compressed"):
 			return ctx.err("Update the MCP server before editing closed binary scenes.")
 		tmp += ".scn"
-		var flags := ResourceSaver.FLAG_COMPRESS if p.compressed else 0
+		var flags: int = ResourceSaver.FLAG_COMPRESS if p.compressed else 0
 		error = ResourceSaver.save(result, tmp, flags)
 		if error == OK and uid != ResourceUID.INVALID_ID:
 			error = ResourceSaver.call("set_uid", tmp, uid)
@@ -231,49 +237,49 @@ func _save_text_copy(scene: PackedScene, path: String, tmp: String) -> Error:
 	var resources: Array[Resource] = []
 	# Dependencies are paths or uid://…::type::fallback_path.
 	for dependency: String in ResourceLoader.get_dependencies(path):
-		var source := ctx.normalize_path(dependency.get_slice("::", 0))
+		var source: String = ctx.normalize_path(dependency.get_slice("::", 0))
 		if source.begins_with("uid://"):
 			source = dependency.get_slice("::", 2)
-		var resource := ResourceLoader.get_cached_ref(source)
+		var resource: Resource = ResourceLoader.get_cached_ref(source)
 		if resource != null:
 			resource.set_id_for_path(tmp, resource.get_id_for_path(path))
 			resources.append(resource)
-	var error := ResourceSaver.save(scene, tmp)
-	for resource in resources:
+	var error: Error = ResourceSaver.save(scene, tmp)
+	for resource: Resource in resources:
 		resource.set_id_for_path(tmp, "")
 	return error
 
 
 func list_props(p: Dictionary) -> Variant:
-	var t := ctx.target(p)
+	var t: Array = ctx.target(p)
 	if ctx.is_err(t[0]):
 		return t[0]
 	var root: Node = t[0]
 	var n: Node = t[1]
 	ctx.check_script(n)
-	var pattern := str(p.get("name", ""))
-	var limit := int(p.get("limit", 40))
-	var offset := int(p.get("offset", 0))
-	var cache := {}
+	var pattern: String = str(p.get("name", ""))
+	var limit: int = int(p.get("limit", 40))
+	var offset: int = int(p.get("offset", 0))
+	var cache: Dictionary = {}
 	var rows: Array = []
-	var total := 0
-	for info in n.get_property_list():
+	var total: int = 0
+	for info: Dictionary in n.get_property_list():
 		if not info.usage & PROPERTY_USAGE_EDITOR or info.usage & SKIP_USAGE:
 			continue
-		var name := str(info.name)
+		var name: String = str(info.name)
 		if not pattern.is_empty() and not (name.matchn(pattern) or name.containsn(pattern)):
 			continue
 		total += 1
 		if total <= offset or rows.size() >= limit:
 			continue
 		var value: Variant = n.get(name)
-		var row := {"name": name, "type": _type_text(info), "value": ctx.out(value)}
+		var row: Dictionary = {"name": name, "type": _type_text(info), "value": ctx.out(value)}
 		var fallback: Variant = default_value(root, n, name, cache)
 		if not (fallback is Dictionary and fallback.has("_none")) and not _same(value, fallback):
 			row.default = ctx.out(fallback)
 		rows.append(row)
 	_free_cache(cache)
-	var out := {"total": total, "props": rows}
+	var out: Dictionary = {"total": total, "props": rows}
 	if offset + rows.size() < total:
 		out.next_offset = offset + rows.size()
 	return out
@@ -283,16 +289,16 @@ func list_props(p: Dictionary) -> Variant:
 ## from, else the script default, else the class default. {"_none": true} when unknown.
 ## `cache` holds instantiated base scenes; free it with _free_cache.
 func default_value(root: Node, n: Node, prop: String, cache: Dictionary) -> Variant:
-	var base := _base_equivalent(root, n, cache)
+	var base: Node = _base_equivalent(root, n, cache)
 	if base != null:
 		return base.get(prop)
 	var script: Variant = n.get_script()
 	if script is Script:
-		for info in (script as Script).get_script_property_list():
+		for info: Dictionary in (script as Script).get_script_property_list():
 			if info.name == prop:
 				return (script as Script).get_property_default_value(prop)
-	var cls := n.get_class()
-	for info in ClassDB.class_get_property_list(cls):
+	var cls: String = n.get_class()
+	for info: Dictionary in ClassDB.class_get_property_list(cls):
 		if info.name == prop:
 			return ClassDB.class_get_property_default_value(cls, prop)
 	return {"_none": true}
@@ -301,21 +307,21 @@ func default_value(root: Node, n: Node, prop: String, cache: Dictionary) -> Vari
 ## Property info for "prop" or "prop:sub", or an error Dictionary with a "did you mean". A script
 ## that cannot reload blocks an edit. A read still gets the value the editor has.
 func _info(root: Node, n: Node, prop: String, editing: bool = true) -> Dictionary:
-	var base := prop.get_slice(":", 0)
-	var checked := ctx.check_script(n, base)
-	var info := Value.property_info(n, base)
+	var base: String = prop.get_slice(":", 0)
+	var checked: Dictionary = ctx.check_script(n, base)
+	var info: Dictionary = Value.property_info(n, base)
 	if ctx.is_err(checked) and (editing or info.is_empty()):
 		return checked
 	if not info.is_empty():
 		return info
-	var best := ""
-	var best_score := 0.0
-	for item in n.get_property_list():
-		var score := String(item.name).similarity(base)
+	var best: String = ""
+	var best_score: float = 0.0
+	for item: Dictionary in n.get_property_list():
+		var score: float = String(item.name).similarity(base)
 		if score > best_score:
 			best_score = score
 			best = item.name
-	var hint := (
+	var hint: String = (
 		' Did you mean "%s"?' % best if best_score > 0.5 else " List them with action props."
 	)
 	return ctx.err(
@@ -326,16 +332,16 @@ func _info(root: Node, n: Node, prop: String, editing: bool = true) -> Dictionar
 ## An anchors preset only takes effect in the Anchors layout mode; like the editor's anchor menu,
 ## it switches the control to that mode. Undo puts the mode, anchors and offsets back.
 func _apply_preset(root: Node, n: Control, preset: Variant) -> Variant:
-	var label := ctx.rel(root, n)
-	var before := {"layout_mode": n.get("layout_mode")}
-	for side in ["left", "top", "right", "bottom"]:
+	var label: String = ctx.rel(root, n)
+	var before: Dictionary = {"layout_mode": n.get("layout_mode")}
+	for side: String in ["left", "top", "right", "bottom"]:
 		before["anchor_" + side] = n.get("anchor_" + side)
 		before["offset_" + side] = n.get("offset_" + side)
-	var ur := ctx.begin("set %s:anchors_preset" % label, root)
+	var ur: EditorUndoRedoManager = ctx.begin("set %s:anchors_preset" % label, root)
 	ur.add_do_method(self, "_set_all", n, {"layout_mode": 1, "anchors_preset": preset})
 	ur.add_undo_method(self, "_set_all", n, before)
 	ctx.commit(root.scene_file_path)
-	var out := {"changed": ["%s:layout_mode" % label, "%s:anchors_preset" % label]}
+	var out: Dictionary = {"changed": ["%s:layout_mode" % label, "%s:anchors_preset" % label]}
 	if n.get("anchors_preset") != preset:
 		out.value = ctx.out(n.get("anchors_preset"))
 	return out
@@ -349,17 +355,17 @@ func _set_all(n: Object, values: Dictionary) -> void:
 
 ## {edits: [[node, value]], matched, skipped: [paths without the property or with bad values]}.
 func _plan(root: Node, p: Dictionary) -> Dictionary:
-	var filters := ["type", "name", "group", "script"]
+	var filters: Array = ["type", "name", "group", "script"]
 	if not filters.any(func(k: String) -> bool: return not str(p.get(k, "")).is_empty()):
 		return ctx.err("Pass at least one filter: type, name, group or script.")
-	var prop := str(p.get("property", ""))
-	var base := prop.get_slice(":", 0)
+	var prop: String = str(p.get("property", ""))
+	var base: String = prop.get_slice(":", 0)
 	var edits: Array = []
-	var matched := 0
+	var matched: int = 0
 	var skipped: Array = []
-	for n in SceneOps.select(root, root, p):
-		var checked := ctx.check_script(n, base)
-		var info := Value.property_info(n, base)
+	for n: Node in SceneOps.select(root, root, p):
+		var checked: Dictionary = ctx.check_script(n, base)
+		var info: Dictionary = Value.property_info(n, base)
 		if ctx.is_err(checked):
 			if not info.is_empty():
 				return checked
@@ -367,23 +373,32 @@ func _plan(root: Node, p: Dictionary) -> Dictionary:
 		if info.is_empty():
 			continue
 		matched += 1
-		var parsed := _parse(root, n, prop, info, p.get("value"))
+		var parsed: Dictionary = _parse(root, n, prop, info, p.get("value"))
 		if parsed.has("_error"):
 			skipped.append("%s: %s" % [ctx.rel(root, n), parsed._error])
 			continue
 		if not _same(n.get_indexed(NodePath(prop)), parsed.value):
-			var rejected := Common.check_export(ctx, n, prop, parsed.value)
+			var rejected: Dictionary = Common.check_export(ctx, n, prop, parsed.value)
 			if not rejected.is_empty():
 				return rejected
 			edits.append([n, parsed.value])
 	var paths: Array = []
-	for edit in edits:
+	for edit: Array in edits:
 		paths.append(ctx.rel(root, edit[0]))
 	return {"edits": edits, "matched": matched, "skipped": skipped, "paths": paths}
 
 
+func _check_kept(root: Node, prop: String, edits: Array) -> Dictionary:
+	for edit: Array in edits:
+		var label: String = "%s:%s" % [ctx.rel(root, edit[0]), prop]
+		var kept: Dictionary = Common.check_kept(ctx, edit[0], prop, label)
+		if ctx.is_err(kept):
+			return kept
+	return {}
+
+
 func _summary(plan: Dictionary) -> Dictionary:
-	var out := {"matched": plan.matched, "changed": plan.edits.size()}
+	var out: Dictionary = {"matched": plan.matched, "changed": plan.edits.size()}
 	if not plan.paths.is_empty():
 		out.nodes = plan.paths.slice(0, 20)
 	if not plan.skipped.is_empty():
@@ -392,21 +407,24 @@ func _summary(plan: Dictionary) -> Dictionary:
 
 
 func _apply(root: Node, n: Node, prop: String, value: Variant, verb: String) -> Variant:
-	var path := NodePath(prop)
-	var label := "%s:%s" % [ctx.rel(root, n), prop]
+	var path: NodePath = NodePath(prop)
+	var label: String = "%s:%s" % [ctx.rel(root, n), prop]
 	var old: Variant = n.get_indexed(path)
 	if _same(old, value):
 		return {"changed": []}
-	var rejected := Common.check_export(ctx, n, prop, value)
+	var rejected: Dictionary = Common.check_export(ctx, n, prop, value)
 	if not rejected.is_empty():
 		return rejected
+	var kept: Dictionary = _check_kept(root, prop, [[n, value]])
+	if ctx.is_err(kept):
+		return kept
 	# Methods rather than properties: property ops resolve paths against the action context,
 	# which breaks when the same batch also adds or removes nodes.
-	var ur := ctx.begin("%s %s" % [verb, label], root)
+	var ur: EditorUndoRedoManager = ctx.begin("%s %s" % [verb, label], root)
 	ur.add_do_method(n, "set_indexed", path, value)
 	ur.add_undo_method(n, "set_indexed", path, old)
 	ctx.commit(root.scene_file_path)
-	var out := {"changed": [label]}
+	var out: Dictionary = {"changed": [label]}
 	var actual: Variant = n.get_indexed(path)
 	if not _same(actual, value):
 		out.value = ctx.out(actual)
@@ -425,7 +443,7 @@ func _parse(root: Node, n: Node, prop: String, info: Dictionary, raw: Variant) -
 		var target: Variant = _node_ref(root, n, raw)
 		if ctx.is_err(target):
 			return target
-		var wanted_class := str(info.hint_string)
+		var wanted_class: String = str(info.hint_string)
 		if not wanted_class.is_empty() and not _is_a(target, wanted_class):
 			return {
 				"_error":
@@ -455,8 +473,8 @@ func _parse_value(n: Node, prop: String, info: Dictionary, raw: Variant) -> Dict
 		and info.type == TYPE_OBJECT
 		and info.hint == PROPERTY_HINT_RESOURCE_TYPE
 	):
-		var first := str(info.hint_string).get_slice(",", 0)
-		var example := first if ClassDB.can_instantiate(first) else "ClassName"
+		var first: String = str(info.hint_string).get_slice(",", 0)
+		var example: String = first if ClassDB.can_instantiate(first) else "ClassName"
 		return {
 			"_error":
 			(
@@ -466,9 +484,9 @@ func _parse_value(n: Node, prop: String, info: Dictionary, raw: Variant) -> Dict
 		}
 	if parsed.has("_error") or info.type != TYPE_OBJECT or parsed.value == null:
 		return parsed
-	var wanted := str(info.hint_string)
+	var wanted: String = str(info.hint_string)
 	if info.hint == PROPERTY_HINT_RESOURCE_TYPE and not wanted.is_empty():
-		var fits := func(cls: String) -> bool: return _is_a(parsed.value, cls.strip_edges())
+		var fits: Callable = func(cls: String) -> bool: return _is_a(parsed.value, cls.strip_edges())
 		if not Array(wanted.split(",")).any(fits):
 			return {
 				"_error":
@@ -485,7 +503,7 @@ func _node_ref(root: Node, n: Node, raw: Variant) -> Variant:
 		return raw
 	if typeof(raw) == TYPE_NODE_PATH:
 		return _node_from(root, n, raw)
-	var text := str(raw).strip_edges()
+	var text: String = str(raw).strip_edges()
 	if text.begins_with("<") and text.ends_with(">") and text.contains(":"):
 		return ctx.node(root, text.substr(text.find(":") + 1).trim_suffix(">"))
 	if text.begins_with('^"') or text.begins_with("NodePath("):
@@ -494,7 +512,7 @@ func _node_ref(root: Node, n: Node, raw: Variant) -> Variant:
 
 
 func _node_from(root: Node, n: Node, path: NodePath) -> Variant:
-	var found := n.get_node_or_null(path)
+	var found: Node = n.get_node_or_null(path)
 	if found == null or not (found == root or root.is_ancestor_of(found)):
 		return ctx.err(
 			(
@@ -513,7 +531,7 @@ func _node_from(root: Node, n: Node, path: NodePath) -> Variant:
 func _node_array(root: Node, n: Node, raw: Variant, like: Array) -> Dictionary:
 	var items: Variant = raw
 	if typeof(raw) == TYPE_STRING:
-		var parsed := Value.parse_literal(str(raw))
+		var parsed: Dictionary = Value.parse_literal(str(raw))
 		if parsed.has("_error") or typeof(parsed.value) != TYPE_ARRAY:
 			return {
 				"_error":
@@ -541,7 +559,7 @@ func _node_array(root: Node, n: Node, raw: Variant, like: Array) -> Dictionary:
 
 
 func _type_text(info: Dictionary) -> String:
-	var text := type_string(info.type)
+	var text: String = type_string(info.type)
 	if info.type == TYPE_OBJECT and not str(info.hint_string).is_empty():
 		text = str(info.hint_string)
 	elif (
@@ -560,7 +578,7 @@ func _type_text(info: Dictionary) -> String:
 ## The node matching `n` in a fresh instance of the scene `n` was instanced or inherited from.
 func _base_equivalent(root: Node, n: Node, cache: Dictionary) -> Node:
 	var instance: Node = null
-	var base_path := ""
+	var base_path: String = ""
 	if n != root and not n.scene_file_path.is_empty():
 		instance = n
 		base_path = n.scene_file_path
@@ -582,6 +600,6 @@ func _base_equivalent(root: Node, n: Node, cache: Dictionary) -> Node:
 
 
 func _free_cache(cache: Dictionary) -> void:
-	for key in cache:
+	for key: String in cache:
 		if cache[key] != null:
 			(cache[key] as Node).free()

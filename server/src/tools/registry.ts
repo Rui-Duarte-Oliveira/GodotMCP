@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { editorEdit } from "../editor/saving.ts";
+import { asOnDisk, editorEdit } from "../editor/saving.ts";
 import type { Ctx } from "../context.ts";
 import { ToolError } from "../errors.ts";
 import { queue, executeCode } from "./queue.ts";
@@ -119,7 +119,9 @@ async function runAction(
   ctx: Ctx,
 ): Promise<unknown> {
   if (action.run) return action.run(args, ctx);
-  if (action.editor) return action.edits ? editorEdit(ctx, action.editor, args) : ctx.editor.call(action.editor, args);
+  if (action.editor) {
+    return action.edits ? editorEdit(ctx, action.editor, args) : ctx.editor.call(action.editor, asOnDisk(ctx, args));
+  }
   throw new ToolError(`${tool.name} ${actionName} is not implemented.`);
 }
 
@@ -152,10 +154,13 @@ function parseArgs(
   const schema = z.object({ ...commonParams, ...params });
   const parsed = schema.safeParse(rest);
   if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const where = issue?.path.length ? `"${issue.path.join(".")}"` : "arguments";
+    const [first, ...more] = parsed.error.issues.map((issue) => ({
+      where: issue.path.length ? `"${issue.path.join(".")}"` : "arguments",
+      message: issue.message,
+    }));
+    const others = more.map(({ where, message }) => `; ${where}: ${message}`).join("");
     throw new ToolError(
-      `Invalid ${where} for ${tool.name} ${actionName}: ${issue?.message ?? "bad value"}. See godot_help {tool: "${tool.name}", action: "${actionName}"}.`,
+      `Invalid ${first?.where} for ${tool.name} ${actionName}: ${first?.message}${others}. See godot_help {tool: "${tool.name}", action: "${actionName}"}.`,
     );
   }
   return parsed.data as Record<string, unknown>;
@@ -179,27 +184,32 @@ async function runBatch(tool: Tool, raw: Record<string, unknown>, ctx: Ctx): Pro
       `${tool.name} takes no ops; ${tool.actions.set_many ? "use its set_many action" : "make one call per edit"}.`,
     );
   const used = new Set<string>();
-  const calls = ops.map((op, i) => {
-    if (typeof op !== "object" || op === null) {
-      throw new ToolError(`ops[${i}] must be an object with an "action".`);
-    }
-    const { action: own, ...rest } = op as Record<string, unknown>;
-    const name = own ?? shared_action;
-    if (name === undefined) {
-      throw new ToolError(
-        `ops[${i}] has no "action"; give each op one (${batchable.join(", ")}) or put one action beside ops for all of them.`,
-      );
-    }
+  // Bad ops by what is wrong with them. All are named at once, so one retry can fix the batch.
+  const bad = new Map<string, number[]>();
+  let resolved = true;
+  const calls = ops.flatMap((op, i) => {
+    const wrong = (problem: string) => {
+      bad.set(problem, [...(bad.get(problem) ?? []), i]);
+      return [];
+    };
+    const own = typeof op === "object" && op !== null ? (op as Record<string, unknown>) : undefined;
+    const name = own?.action ?? shared_action;
     const action = tool.actions[String(name)];
-    if (!action?.editor || !action.edits) {
+    if (!own || name === undefined || !action?.editor || !action.edits) {
+      resolved = false;
+      if (!own) return wrong(' must be an object with an "action".');
+      if (name === undefined)
+        return wrong(
+          ` has no "action"; give each op one (${batchable.join(", ")}) or put one action beside ops for all of them.`,
+        );
       const kind = action ? "cannot be batched" : "does not exist";
       const set = batchable.includes("set")
         ? ` (several properties: one {action: "set", property, value} op each)`
         : "";
-      throw new ToolError(`ops[${i}]: action "${String(name)}" ${kind}; ops take ${batchable.join(", ")}${set}.`);
+      return wrong(`: action "${String(name)}" ${kind}; ops take ${batchable.join(", ")}${set}.`);
     }
     const params = { ...commonParams, ...(action.params ?? {}) };
-    const given = { ...rest };
+    const { action: _a, ...given } = own;
     for (const [key, value] of Object.entries(shared)) {
       // scene and path name the same thing in different tools (see parseArgs).
       const meant = key in params ? key : ({ scene: "path", path: "scene" } as Record<string, string>)[key];
@@ -207,13 +217,22 @@ async function runBatch(tool: Tool, raw: Record<string, unknown>, ctx: Ctx): Pro
       used.add(key);
       if (given[key] === undefined && given[meant] === undefined) given[meant] = value;
     }
-    return { method: action.editor, params: parseArgs(tool, String(name), action, given) };
+    try {
+      return [{ method: action.editor, params: asOnDisk(ctx, parseArgs(tool, String(name), action, given)) }];
+    } catch (error) {
+      if (!(error instanceof ToolError)) throw error;
+      return wrong(`: ${error.message}`);
+    }
   });
-  const unused = Object.keys(shared).filter((key) => !used.has(key) && shared[key] !== undefined);
+  const problems = [...bad].map(([problem, at]) => at.map((i) => `ops[${i}]`).join(", ") + problem);
+  // An op without a known action may have been the one that takes the parameter.
+  const unused = resolved ? Object.keys(shared).filter((key) => !used.has(key) && shared[key] !== undefined) : [];
   if (unused.length) {
-    throw new ToolError(
-      `No op in this ${tool.name} batch takes ${unused.map((k) => `"${k}"`).join(", ")}; move it into the ops that need it.`,
+    problems.push(
+      `No op in this ${tool.name} batch takes ${unused.map((k) => `"${k}"`).join(", ")}; leave ${unused.length === 1 ? "it" : "them"} out.`,
     );
   }
+  if (bad.size) problems.push("Nothing was applied.");
+  if (problems.length) throw new ToolError(problems.join("\n"));
   return editorEdit(ctx, "batch", { ops: calls, name: `${tool.name} batch (${calls.length} ops)` });
 }

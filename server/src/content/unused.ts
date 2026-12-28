@@ -29,7 +29,7 @@ export function findUnusedSprites(ctx: Ctx, dir = "res://"): { atlas_textures: s
         const name = m[1]!;
         const used = [...texts].some(
           ([other, t]) =>
-            other !== f && /\.(gd|tscn|cs)$/.test(other) && (t.includes(`"${name}"`) || t.includes(`'${name}'`)),
+            other !== f && /\.(gd|tscn|cs)$/i.test(other) && (t.includes(`"${name}"`) || t.includes(`'${name}'`)),
         );
         if (!used) animations.push(`${f}:${name}`);
       }

@@ -89,8 +89,13 @@ export abstract class FramedClient {
     });
   }
 
+  /** Why a request without an answer failed when the connection closed. */
+  protected disconnected(): Error {
+    return new Error(`The ${this.peer} connection closed.`);
+  }
+
   protected write(message: unknown): void {
-    if (!this.socket || this.closed) throw new Error(`The ${this.peer} connection is closed.`);
+    if (!this.socket || this.closed) throw this.disconnected();
     this.socket.write(encodeFrame(message));
   }
 
@@ -128,7 +133,7 @@ export abstract class FramedClient {
     this.socket?.destroy();
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
-      p.reject(new Error(`The ${this.peer} connection closed.`));
+      p.reject(this.disconnected());
     }
     this.pending.clear();
   }

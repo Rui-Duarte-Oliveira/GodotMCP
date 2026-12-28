@@ -19,10 +19,10 @@ func call_command(p: Dictionary) -> Variant:
 	if ctx.is_err(loaded):
 		return loaded
 	var script: Script = loaded
-	var name := str(p.get("name", ""))
+	var name: String = str(p.get("name", ""))
 	var args: Array = []
-	for item in p.get("args", []):
-		var parsed := Value.from_json(item)
+	for item: Variant in p.get("args", []):
+		var parsed: Dictionary = Value.from_json(item)
 		if parsed.has("_error"):
 			return parsed
 		args.append(parsed.value)
@@ -34,7 +34,7 @@ func call_command(p: Dictionary) -> Variant:
 		)
 	if instance is Node:
 		EditorInterface.get_base_control().add_child(instance)
-	var result := await McpCommands.invoke(instance, name, args)
+	var result: Dictionary = await McpCommands.invoke(instance, name, args)
 	_free(instance)
 	return result
 

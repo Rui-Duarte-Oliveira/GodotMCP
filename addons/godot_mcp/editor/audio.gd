@@ -32,10 +32,10 @@ func save_layout() -> void:
 ## Godot reads the layout only at startup. Without this, the next bus edit would write the old
 ## buses back over a file the server restored.
 func files_changed(p: Dictionary) -> void:
-	var path := _layout_path()
+	var path: String = _layout_path()
 	if not path in p.paths:
 		return
-	var layout := AudioBusLayout.new()
+	var layout: AudioBusLayout = AudioBusLayout.new()
 	if FileAccess.file_exists(path):
 		layout = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as AudioBusLayout
 	if layout != null:
@@ -47,16 +47,16 @@ func buses(_p: Dictionary) -> Variant:
 
 
 func bus_add(p: Dictionary) -> Variant:
-	var name := str(p.get("name", ""))
+	var name: String = str(p.get("name", ""))
 	if name.is_empty():
 		return ctx.err("Pass the new bus name.")
 	if AudioServer.get_bus_index(name) != -1:
 		return ctx.err('Bus "%s" already exists.' % name)
-	var at := int(p.get("index", AudioServer.bus_count))
+	var at: int = int(p.get("index", AudioServer.bus_count))
 	if at < 1 or at > AudioServer.bus_count:
 		return ctx.err("index must be 1..%d (0 is Master)." % AudioServer.bus_count)
-	var send := str(p.get("send", "Master"))
-	var result := _record(
+	var send: String = str(p.get("send", "Master"))
+	var result: Dictionary = _record(
 		"bus %s" % name,
 		[
 			[AudioServer, "add_bus", [at]],
@@ -97,7 +97,7 @@ func effect_add(p: Dictionary) -> Variant:
 	var i: Variant = _index(p)
 	if ctx.is_err(i):
 		return i
-	var cls := str(p.get("type", ""))
+	var cls: String = str(p.get("type", ""))
 	if (
 		not ClassDB.class_exists(cls)
 		or not ClassDB.is_parent_class(cls, "AudioEffect")
@@ -110,11 +110,11 @@ func effect_add(p: Dictionary) -> Variant:
 	var failed: Variant = Props.assign(ctx, fx, p.get("values", {}), cls)
 	if ctx.is_err(failed):
 		return failed
-	var count := AudioServer.get_bus_effect_count(i)
-	var at := int(p.get("index", count))
+	var count: int = AudioServer.get_bus_effect_count(i)
+	var at: int = int(p.get("index", count))
 	if at < 0 or at > count:
 		return ctx.err("index must be 0..%d." % count)
-	var result := _record(
+	var result: Dictionary = _record(
 		"bus %s add %s" % [p.name, cls],
 		[[AudioServer, "add_bus_effect", [i, fx, at]]],
 		[[AudioServer, "remove_bus_effect", [i, at]]]
@@ -127,7 +127,7 @@ func effect_remove(p: Dictionary) -> Variant:
 	var at: Variant = _effect(p)
 	if ctx.is_err(at):
 		return at
-	var fx := AudioServer.get_bus_effect(at[0], at[1])
+	var fx: AudioEffect = AudioServer.get_bus_effect(at[0], at[1])
 	var undo: Array = [
 		[AudioServer, "add_bus_effect", [at[0], fx, at[1]]],
 		[
@@ -148,7 +148,7 @@ func effect_set(p: Dictionary) -> Variant:
 	var at: Variant = _effect(p)
 	if ctx.is_err(at):
 		return at
-	var fx := AudioServer.get_bus_effect(at[0], at[1])
+	var fx: AudioEffect = AudioServer.get_bus_effect(at[0], at[1])
 	var values: Dictionary = (p.get("values", {}) as Dictionary).duplicate()
 	var do_calls: Array = []
 	var undo_calls: Array = []
@@ -168,7 +168,7 @@ func effect_set(p: Dictionary) -> Variant:
 		var steps: Variant = Props.plan(ctx, fx, values, fx.get_class())
 		if ctx.is_err(steps):
 			return steps
-		for s in steps:
+		for s: Array in steps:
 			do_calls.append([s[0], "set", [s[1], s[2]]])
 			undo_calls.append([s[0], "set", [s[1], s[3]]])
 	if do_calls.is_empty():
@@ -192,7 +192,7 @@ func _layout_path() -> String:
 
 
 func _bus(i: int) -> Dictionary:
-	var row := {"name": AudioServer.get_bus_name(i), "volume_db": AudioServer.get_bus_volume_db(i)}
+	var row: Dictionary = {"name": AudioServer.get_bus_name(i), "volume_db": AudioServer.get_bus_volume_db(i)}
 	if i > 0:
 		row["send"] = str(AudioServer.get_bus_send(i))
 	if AudioServer.is_bus_mute(i):
@@ -202,9 +202,9 @@ func _bus(i: int) -> Dictionary:
 	if AudioServer.is_bus_bypassing_effects(i):
 		row["bypass_effects"] = true
 	var effects: Array = []
-	for e in AudioServer.get_bus_effect_count(i):
-		var fx := AudioServer.get_bus_effect(i, e)
-		var item := {"class": fx.get_class()}
+	for e: int in AudioServer.get_bus_effect_count(i):
+		var fx: AudioEffect = AudioServer.get_bus_effect(i, e)
+		var item: Dictionary = {"class": fx.get_class()}
 		if not AudioServer.is_bus_effect_enabled(i, e):
 			item["enabled"] = false
 		item.merge(Props.compact(fx, 0))
@@ -215,10 +215,10 @@ func _bus(i: int) -> Dictionary:
 
 
 func _index(p: Dictionary, key: String = "name") -> Variant:
-	var name := str(p.get(key, ""))
-	var i := AudioServer.get_bus_index(name)
+	var name: String = str(p.get(key, ""))
+	var i: int = AudioServer.get_bus_index(name)
 	if i == -1:
-		var names := PackedStringArray(
+		var names: PackedStringArray = PackedStringArray(
 			range(AudioServer.bus_count).map(
 				func(b: int) -> String: return AudioServer.get_bus_name(b)
 			)
@@ -229,8 +229,8 @@ func _index(p: Dictionary, key: String = "name") -> Variant:
 
 ## One undo action whose do and undo are ordered call lists, followed by saving the layout.
 func _record(what: String, do_calls: Array, undo_calls: Array) -> Dictionary:
-	var save := [[self, "save_layout", []]]
-	var ur := ctx.begin("audio " + what)
+	var save: Array = [[self, "save_layout", []]]
+	var ur: EditorUndoRedoManager = ctx.begin("audio " + what)
 	ur.add_do_method(Props.runner(), "run", do_calls + save)
 	ur.force_fixed_history()
 	ur.add_undo_method(Props.runner(), "run", undo_calls + save)
@@ -251,7 +251,7 @@ func _rebuild(i: int, at: int) -> Array:
 		[AudioServer, "set_bus_bypass_effects", [at, AudioServer.is_bus_bypassing_effects(i)]]
 	)
 	calls.append([AudioServer, "set_bus_send", [at, AudioServer.get_bus_send(i)]])
-	for e in AudioServer.get_bus_effect_count(i):
+	for e: int in AudioServer.get_bus_effect_count(i):
 		calls.append([AudioServer, "add_bus_effect", [at, AudioServer.get_bus_effect(i, e), e]])
 		calls.append(
 			[
@@ -267,7 +267,7 @@ func _rebuild(i: int, at: int) -> Array:
 func _bus_calls(i: int, values: Dictionary) -> Variant:
 	var do_calls: Array = []
 	var undo_calls: Array = []
-	for key in values:
+	for key: String in values:
 		var v: Variant = values[key]
 		match str(key):
 			"volume_db":
@@ -308,7 +308,7 @@ func _effect(p: Dictionary) -> Variant:
 	var i: Variant = _index(p)
 	if ctx.is_err(i):
 		return i
-	var e := int(p.get("index", -1))
+	var e: int = int(p.get("index", -1))
 	if e < 0 or e >= AudioServer.get_bus_effect_count(i):
 		return ctx.err(
 			(

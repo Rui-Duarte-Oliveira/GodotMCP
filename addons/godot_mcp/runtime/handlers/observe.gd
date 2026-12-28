@@ -18,31 +18,31 @@ func methods() -> Dictionary:
 ## Records signals emitted by `node` (comma-separated paths) and descendants up to `depth`,
 ## optionally only the comma-separated names in `signal`, for `seconds` or `frames`.
 func signals(p: Dictionary) -> Variant:
-	var tree := rt.get_tree()
+	var tree: SceneTree = rt.get_tree()
 	var nodes: Array[Node] = []
-	for path in str(p.get("node", ".")).split(",", false):
+	for path: String in str(p.get("node", ".")).split(",", false):
 		var found: Variant = rt.find_node(path.strip_edges())
 		if typeof(found) == TYPE_DICTIONARY:
 			return found
 		_collect(found, int(p.get("depth", 0)), nodes)
-	var only := PackedStringArray()
-	for name in str(p.get("signal", "")).split(",", false):
+	var only: PackedStringArray = PackedStringArray()
+	for name: String in str(p.get("signal", "")).split(",", false):
 		only.append(name.strip_edges())
-	var limit := int(p.get("limit", 100))
+	var limit: int = int(p.get("limit", 100))
 	var emitted: Array = []
-	var counts := {"dropped": 0}
-	var start_ms := Time.get_ticks_msec()
+	var counts: Dictionary = {"dropped": 0}
+	var start_ms: int = Time.get_ticks_msec()
 	var connections: Array = []
-	for n in nodes:
-		for info in n.get_signal_list():
+	for n: Node in nodes:
+		for info: Dictionary in n.get_signal_list():
 			var sig: String = info.name
 			if not only.is_empty() and not only.has(sig):
 				continue
 			var argc: int = info.args.size()
 			if argc > 6:
 				continue
-			var label := Game.label(tree, n)
-			var record := func(
+			var label: String = Game.label(tree, n)
+			var record: Callable = func(
 				a: Variant = null,
 				b: Variant = null,
 				c: Variant = null,
@@ -54,7 +54,7 @@ func signals(p: Dictionary) -> Variant:
 					counts.dropped += 1
 					return
 				var args: Array = []
-				for v in [a, b, c, d, e, f].slice(0, argc):
+				for v: Variant in [a, b, c, d, e, f].slice(0, argc):
 					args.append(Value.to_json(v))
 				emitted.append(
 					{
@@ -69,16 +69,16 @@ func signals(p: Dictionary) -> Variant:
 	if connections.is_empty():
 		return rt.err("No matching signals to watch on %s." % str(p.get("node", ".")))
 	if p.has("seconds"):
-		var deadline := start_ms + int(float(p.seconds) * 1000.0)
+		var deadline: int = start_ms + int(float(p.seconds) * 1000.0)
 		while Time.get_ticks_msec() < deadline:
 			await tree.process_frame
 	else:
-		for i in clampi(int(p.get("frames", 60)), 1, MAX_FRAMES):
+		for i: int in clampi(int(p.get("frames", 60)), 1, MAX_FRAMES):
 			await tree.process_frame
-	for c in connections:
+	for c: Array in connections:
 		if is_instance_valid(c[0]) and c[0].is_connected(c[1], c[2]):
 			c[0].disconnect(c[1], c[2])
-	var out := {
+	var out: Dictionary = {
 		"emitted": emitted,
 		"watched": connections.size(),
 		"seconds": snappedf((Time.get_ticks_msec() - start_ms) / 1000.0, 0.001),
@@ -92,11 +92,11 @@ func signals(p: Dictionary) -> Variant:
 ## 2D compares Node2D and Control (rect center); 3D compares Node3D. Filter by class, script class
 ## or group.
 func near(p: Dictionary) -> Variant:
-	var tree := rt.get_tree()
+	var tree: SceneTree = rt.get_tree()
 	var center: Variant = null
 	var exclude: Node = null
 	if p.has("point"):
-		var parsed := Value.from_json(p.point)
+		var parsed: Dictionary = Value.from_json(p.point)
 		if parsed.has("_error"):
 			return rt.err(parsed._error)
 		center = parsed.value
@@ -119,13 +119,13 @@ func near(p: Dictionary) -> Variant:
 					% Game.label(tree, exclude)
 				)
 			)
-	var type := str(p.get("type", ""))
-	var radius := float(p.get("radius", INF))
+	var type: String = str(p.get("type", ""))
+	var radius: float = float(p.get("radius", INF))
 	var hits: Array = []
 	var stack: Array[Node] = [tree.root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
-		for child in n.get_children():
+		for child: Node in n.get_children():
 			stack.append(child)
 		if n == exclude or not Game.matches_type(n, type):
 			continue
@@ -136,9 +136,9 @@ func near(p: Dictionary) -> Variant:
 		if dist <= radius:
 			hits.append([dist, n, pos])
 	hits.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-	var limit := int(p.get("limit", 10))
+	var limit: int = int(p.get("limit", 10))
 	var out: Array = []
-	for hit in hits.slice(0, limit):
+	for hit: Array in hits.slice(0, limit):
 		out.append(
 			{
 				"node": Game.label(tree, hit[1]),
@@ -147,7 +147,7 @@ func near(p: Dictionary) -> Variant:
 				"distance": snappedf(hit[0], 0.01),
 			}
 		)
-	var result := {"center": Value.to_json(center), "nodes": out}
+	var result: Dictionary = {"center": Value.to_json(center), "nodes": out}
 	if hits.size() > limit:
 		result.total = hits.size()
 	return result
@@ -168,5 +168,5 @@ func _collect(n: Node, depth: int, into: Array[Node]) -> void:
 		return
 	into.append(n)
 	if depth > 0:
-		for child in n.get_children():
+		for child: Node in n.get_children():
 			_collect(child, depth - 1, into)

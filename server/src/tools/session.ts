@@ -54,10 +54,10 @@ export default defineTool({
       run: async (args, ctx) => cleanup(ctx, args),
     },
     revert: {
-      desc: "Restore every file this session (or the given one, e.g. an earlier one from status) wrote or deleted, from .godot/mcp/backup. Refuses files changed since the session wrote them unless force.",
+      desc: "Restore every file this session (or the given one) wrote or deleted, from .godot/mcp/backup. A new connection must pass session. Refuses files changed since the session wrote them, or saved with someone else's edits, unless force.",
       params: {
         session: z.string().optional(),
-        force: z.boolean().optional().describe("Also discard changes made after the session wrote a file"),
+        force: z.boolean().optional().describe("Also discard changes the session did not make"),
       },
       edits: true,
       run: async ({ session, force }, ctx) => ctx.files.revert(session, force),

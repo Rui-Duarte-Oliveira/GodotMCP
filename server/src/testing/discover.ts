@@ -1,7 +1,8 @@
 /** Finds the project's test framework and its test files and test functions, from the sources. */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fail } from "../errors.ts";
+import { within, Project } from "../project/paths.ts";
 
 export type Framework = "gut" | "gdunit" | "builtin";
 
@@ -52,7 +53,7 @@ function walk(dir: string, out: string[], depth = 0): void {
     }
     if (st.isDirectory()) {
       if (!existsSync(join(full, ".gdignore"))) walk(full, out, depth + 1);
-    } else if (name.endsWith(".gd")) out.push(full);
+    } else if (/\.gd$/i.test(name)) out.push(full);
   }
 }
 
@@ -62,6 +63,7 @@ function testNames(source: string): string[] {
 
 interface GutConfig {
   dirs?: string[];
+  tests?: string[];
   prefix?: string;
   suffix?: string;
   include_subdirs?: boolean;
@@ -82,35 +84,77 @@ export function testDirs(root: string): string[] {
   return ["test", "tests"].filter((d) => existsSync(join(root, d)));
 }
 
-export function discover(root: string, framework: Framework): TestFile[] {
-  const res = (abs: string) => `res://${relative(root, abs).split("\\").join("/")}`;
-  const files: string[] = [];
-  if (framework === "gut") {
-    const config = gutConfig(root);
-    const dirs = config?.dirs?.map((d) => d.replace(/^res:\/\//, "")) ?? testDirs(root);
-    const prefix = config?.prefix ?? "test_";
-    const suffix = config?.suffix ?? ".gd";
-    for (const dir of dirs) {
-      const found: string[] = [];
-      walk(join(root, dir), found);
-      const subdirs = config?.include_subdirs ?? !config;
-      for (const f of found) {
-        const name = basename(f);
-        if (!subdirs && relative(join(root, dir), f).includes(sep)) continue;
-        if (name.startsWith(prefix) && name.endsWith(suffix)) files.push(f);
-      }
-    }
-  } else if (framework === "gdunit") {
-    const found: string[] = [];
-    for (const dir of testDirs(root)) walk(join(root, dir), found);
-    for (const f of found) if (/^extends\s+GdUnitTestSuite\b/m.test(readFileSync(f, "utf8"))) files.push(f);
-  } else {
-    const found: string[] = [];
-    walk(join(root, "tests"), found);
-    for (const f of found) if (basename(f).startsWith("test_")) files.push(f);
+/** The scripts and folders to test, as res:// paths; undefined for the project's own selection. */
+export function selectedPaths(project: Project, framework: Framework, path?: string | string[]): string[] | undefined {
+  if (!path) return undefined;
+  const paths = [...new Set([path].flat().map((p) => project.normalize(p)))];
+  const gone = paths.filter((p) => !existsSync(project.abs(p)));
+  if (gone.length)
+    fail(`${gone.join(", ")} ${gone.length > 1 ? "do" : "does"} not exist; see godot_test {action: "discover"}.`);
+  // The runners stop or say nothing when they get another file.
+  const other = paths.filter((p) => !/\.(gd|cs)$/i.test(p) && !statSync(project.abs(p)).isDirectory());
+  if (other.length) fail(`${other.join(", ")} cannot hold tests; pass test scripts or folders in \`path\`.`);
+  // GdUnit4's suite scanner silently skips uppercase extensions even for explicit files.
+  if (framework === "gdunit") {
+    const skipped = paths.find(
+      (p) => /\.(gd|cs)$/i.test(p) && !/\.(gd|cs)$/.test(p) && statSync(project.abs(p)).isFile(),
+    );
+    if (skipped) fail(`GdUnit4 skips ${skipped}; rename its extension to lowercase and retry.`);
   }
-  return files
+  return paths;
+}
+
+/** Whether a file, or the test of a result, is `path` or inside it. */
+export function isUnder(path: string, id: string): boolean {
+  // GdUnit4's report leaves out the extension, so its C# suites are listed as .gd too.
+  const script = path.replace(/\.cs$/i, ".gd");
+  return id.startsWith(/(\.gd|\/)$/i.test(script) ? script : `${path}/`);
+}
+
+/** `paths` without those that a listed folder brings in: GdUnit4 runs a suite once per mention. */
+export function withoutCovered(project: Project, paths: string[]): string[] {
+  // GdUnit4 does not look into folders with .gdignore, so what is listed from there stays.
+  const ignored = (folder: string, path: string) => {
+    const top = project.abs(folder);
+    for (let dir = dirname(project.abs(path)); within(top, dir); dir = dirname(dir))
+      if (existsSync(join(dir, ".gdignore"))) return true;
+    return false;
+  };
+  return paths.filter((p) => !paths.some((f) => f !== p && isUnder(f, p) && !ignored(f, p)));
+}
+
+/** Test files with their tests. With `paths`, those that a run of these paths selects. */
+export function discover(root: string, framework: Framework, paths?: string[]): TestFile[] {
+  const res = (abs: string) => `res://${relative(root, abs).split("\\").join("/")}`;
+  const files = new Set<string>();
+  // A run by path does not use GUT's config.
+  const config = framework === "gut" && !paths ? gutConfig(root) : undefined;
+  const prefix = framework === "gdunit" ? "" : (config?.prefix ?? "test_");
+  const suffix = config?.suffix ?? ".gd";
+  const subdirs = config?.include_subdirs ?? !config;
+  const project = new Project(root);
+  const dirs = config ? (config.dirs ?? []) : framework === "builtin" ? ["tests"] : testDirs(root);
+  for (const test of config?.tests ?? []) {
+    const file = project.abs(project.normalize(test));
+    if (/\.gd$/i.test(file) && existsSync(file) && statSync(file).isFile()) files.add(file);
+  }
+  for (const path of paths ?? dirs) {
+    const start = project.abs(config ? project.normalize(path) : path);
+    if (paths && !statSync(start).isDirectory()) {
+      if (/\.gd$/i.test(start)) files.add(start);
+      continue;
+    }
+    const found: string[] = [];
+    walk(start, found);
+    for (const f of found) {
+      if (!subdirs && relative(start, f).includes(sep)) continue;
+      if (basename(f).startsWith(prefix) && (framework === "builtin" || f.endsWith(suffix))) files.add(f);
+    }
+  }
+  return [...files]
     .sort()
-    .map((f) => ({ path: res(f), tests: testNames(readFileSync(f, "utf8")) }))
+    .map((f) => ({ path: res(f), source: readFileSync(f, "utf8") }))
+    .filter((f) => framework !== "gdunit" || /^extends\s+GdUnitTestSuite\b/m.test(f.source))
+    .map((f) => ({ path: f.path, tests: testNames(f.source) }))
     .filter((f) => f.tests.length > 0);
 }

@@ -1,0 +1,68 @@
+Godot MCP Community License 1.0
+
+Copyright (c) 2026 Rui Duarte Pinto Oliveira
+
+This license covers the author's code, addon, documentation and builds of
+Godot MCP (the "Software"). It is a source-available license. The author
+reserves all rights not expressly granted here.
+
+1. Free use
+
+You may download, copy, study, build, run and modify the Software worldwide,
+free of charge, for your own projects if you are:
+
+- an individual acting on your own behalf, including a solo developer or
+  sole trader developing and selling work in your own name;
+- a non-profit organization; or
+- a school, university or other educational institution.
+
+Staff, students and volunteers may use the Software for such a non-profit
+organization or institution under the same terms. You may keep the addon in
+your project's version control.
+
+You may sell and distribute your own games and other work made with the
+Software. The author claims no rights in that work. You may include addon
+files bundled by Godot in an exported game, including a paid game, without
+licensing the game under these terms. This exception does not permit selling
+the Software as a tool or service.
+
+2. Sharing
+
+You may share original or modified copies of the Software free of charge
+under this license, including in a public fork or project repository.
+Include this license, preserve copyright and third-party notices, and
+identify any changes you made. Recipients receive the same permissions
+and restrictions directly from the author. You may not sell, rent,
+sublicense or offer the Software itself as a paid service.
+
+3. Business use
+
+Anyone not covered by section 1 needs a separate written agreement with the
+author before using, copying, modifying, integrating or distributing the
+Software. This includes companies and other for-profit organizations,
+one-person companies, internal evaluation, private repositories, build
+systems and use without charge or profit. The same requirement applies to
+individuals working on behalf of a company or a paying client, including
+employees and contractors. Using a personal account or device does not
+change this requirement.
+
+Contact Rui Duarte Pinto Oliveira to arrange a license through
+https://github.com/Rui-Duarte-Oliveira/GodotMCP/issues
+Do not include confidential information in a public issue.
+
+4. Other rights
+
+Third-party materials remain under their own licenses. See
+THIRD_PARTY_NOTICES.md and docs-data/ATTRIBUTION.md. Nothing here limits
+those licenses or rights that applicable law does not allow the author
+to restrict.
+
+5. Termination and warranty
+
+Your permissions end if you breach this license. This does not end the
+permissions of recipients who comply with it.
+
+The Software is provided "as is", without warranties of any kind, including
+merchantability, fitness for a particular purpose and non-infringement.
+To the extent permitted by law, the author is not liable for any claims,
+damages or other liability arising from the Software or its use.

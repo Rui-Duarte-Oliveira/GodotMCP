@@ -10,13 +10,13 @@ const PASSIVE_METHODS := ["session.state", "ping"]
 
 var server: McpServer
 ## The last finish message shown, for godot_session status.
-var last_toast := ""
+var last_toast: String = ""
 var _bar: HBoxContainer
 var _label: Label
 var _button: Button
 var _update_toast: PanelContainer
 var _update_tag: String = ""
-var _sessions := {}  # peer_id -> {agent, edits, files: {path: true}}
+var _sessions: Dictionary = {}  # peer_id -> {agent, edits, files: {path: true}}
 
 
 func setup(plugin: EditorPlugin, mcp_server: McpServer) -> void:
@@ -50,8 +50,8 @@ func teardown(plugin: EditorPlugin) -> void:
 func begin(peer_id: int) -> void:
 	if _sessions.has(peer_id):
 		return
-	var agent := "agent"
-	for name in server.agents():
+	var agent: String = "agent"
+	for name: String in server.agents():
 		agent = name
 	if server._peers.has(peer_id):
 		agent = server._peers[peer_id].agent
@@ -74,9 +74,9 @@ func end(peer_id: int, server_files: Array, reason: String) -> void:
 		return
 	var s: Dictionary = _sessions[peer_id]
 	_sessions.erase(peer_id)
-	for f in server_files:
+	for f: String in server_files:
 		s.files[str(f)] = true
-	var message := "Agent finished (%s) — %d edits in %d files" % [s.agent, s.edits, s.files.size()]
+	var message: String = "Agent finished (%s) — %d edits in %d files" % [s.agent, s.edits, s.files.size()]
 	if s.edits == 0 and s.files.is_empty():
 		message = "Agent finished (%s) — no changes" % s.agent
 	if reason == "disconnect":
@@ -126,7 +126,7 @@ func _refresh() -> void:
 	if _bar == null:
 		return
 	var names: PackedStringArray = []
-	for s in _sessions.values():
+	for s: Dictionary in _sessions.values():
 		if not names.has(s.agent):
 			names.append(s.agent)
 	_bar.visible = not names.is_empty() or server.paused

@@ -287,7 +287,7 @@ export function missing(ctx: Ctx, limit = 50): Record<string, unknown> {
   };
 }
 
-const LOADED = /\.(tscn|tres|scn|res)$/;
+const LOADED = /\.(tscn|tres|scn|res)$/i;
 
 /**
  * Whether file `user`, through reference `r`, fails to load or parse once `used` fails to:
@@ -295,12 +295,10 @@ const LOADED = /\.(tscn|tres|scn|res)$/;
  * loads a scene/resource that fails. A scene whose script fails still loads (without the script).
  */
 function failsWith(index: ProjectIndex, user: string, used: string, r: Ref): boolean {
-  if (user.endsWith(".gd")) {
+  if (ext(user) === "gd") {
     if (r.autoload) return false;
-    if (r.name) return used.endsWith(".gd");
-    return (
-      /\bpreload\s*\(|^\s*extends\b/.test(index.lineOf(user, r.line)) && (used.endsWith(".gd") || LOADED.test(used))
-    );
+    if (r.name) return ext(used) === "gd";
+    return /\bpreload\s*\(|^\s*extends\b/.test(index.lineOf(user, r.line)) && (ext(used) === "gd" || LOADED.test(used));
   }
   return LOADED.test(user) && LOADED.test(used);
 }
@@ -330,7 +328,7 @@ export function impact(ctx: Ctx, paths: string[], limit = 100): Record<string, u
   };
   // A script still parses when an autoload it names, or a file it load()s at run time, is gone.
   const directFails = (r: Ref) => {
-    if (!r.from.endsWith(".gd")) return LOADED.test(r.from);
+    if (ext(r.from) !== "gd") return LOADED.test(r.from);
     return r.name ? !r.autoload : /\bpreload\s*\(|^\s*extends\b/.test(index.lineOf(r.from, r.line));
   };
   for (const r of direct) mark(r.from, directFails(r));
@@ -411,9 +409,9 @@ export function changedReach(ctx: Ctx): ((file: string) => boolean) | undefined 
     if (cls && (!index.exists(file) || outline(index.cache.get(file) ?? "").class_name !== cls)) gone.set(cls, file);
   };
   for (const path of written) {
-    if (path.endsWith(".gd")) for (const abs of ctx.files.originals(path)) formerly(path, abs);
+    if (ext(path) === "gd") for (const abs of ctx.files.originals(path)) formerly(path, abs);
     if (!index.exists(path))
-      for (const f of ctx.files.deletedFiles(path).filter((f) => f.path.endsWith(".gd"))) formerly(f.path, f.abs);
+      for (const f of ctx.files.deletedFiles(path).filter((f) => ext(f.path) === "gd")) formerly(f.path, f.abs);
   }
   const users = index.users(gone);
   const reached = new Set<string>();

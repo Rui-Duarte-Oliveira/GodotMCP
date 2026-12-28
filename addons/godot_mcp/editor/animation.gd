@@ -24,7 +24,7 @@ const UPDATE := ["continuous", "discrete", "capture"]
 const LOOP := ["none", "linear", "pingpong"]
 
 var ctx: McpContext
-var _key_codec := McpAnimationKeys.new()
+var _key_codec: McpAnimationKeys = McpAnimationKeys.new()
 
 
 ## "lib/name" as [library, animation]; the default library is "".
@@ -48,6 +48,7 @@ func methods() -> Dictionary:
 		"animation.list": list,
 		"animation.read": read,
 		"animation.create": create,
+		"animation.add_library": add_library,
 		"animation.remove": remove,
 		"animation.set": set_props,
 		"animation.add_track": add_track,
@@ -76,8 +77,8 @@ func list(p: Dictionary) -> Variant:
 			continue
 		var player: AnimationPlayer = n
 		var anims: Array = []
-		for name in player.get_animation_list():
-			var a := player.get_animation(name)
+		for name: String in player.get_animation_list():
+			var a: Animation = player.get_animation(name)
 			anims.append(
 				{
 					"name": str(name),
@@ -87,8 +88,8 @@ func list(p: Dictionary) -> Variant:
 				}
 			)
 		var libs: Array = []
-		for lib in player.get_animation_library_list():
-			var res := player.get_animation_library(lib)
+		for lib: StringName in player.get_animation_library_list():
+			var res: AnimationLibrary = player.get_animation_library(lib)
 			libs.append(
 				(
 					str(lib)
@@ -105,13 +106,13 @@ func read(p: Dictionary) -> Variant:
 	if ctx.is_err(t):
 		return t
 	var anim: Animation = t.anim
-	var out := {
+	var out: Dictionary = {
 		"length": snappedf(anim.length, 0.0001),
 		"loop": LOOP[anim.loop_mode],
 		"step": snappedf(anim.step, 0.0001),
 	}
 	if p.has("track"):
-		var i := int(p.track)
+		var i: int = int(p.track)
 		if i < 0 or i >= anim.get_track_count():
 			return ctx.err(
 				(
@@ -123,7 +124,7 @@ func read(p: Dictionary) -> Variant:
 		out.merge(_track(anim, i))
 		return out
 	var tracks: Array = []
-	for i in anim.get_track_count():
+	for i: int in anim.get_track_count():
 		tracks.append(_track(anim, i))
 	out.tracks = tracks
 	return out
@@ -133,28 +134,58 @@ func create(p: Dictionary) -> Variant:
 	var player: Variant = _player(p)
 	if ctx.is_err(player):
 		return player
-	var full := str(p.get("animation", ""))
-	var names := _split(full)
+	var full: String = str(p.get("animation", ""))
+	var names: Array = _split(full)
 	if names[1].is_empty() and player.has_animation_library(names[0]):
 		return ctx.err('Library "%s" already exists on %s.' % [names[0], p.node])
-	var lib := _library(player, names[0])
+	var lib: AnimationLibrary = _library(player, names[0])
 	if lib.has_animation(names[1]):
 		return ctx.err('Animation "%s" already exists; edit it or pick another name.' % full)
-	var anim := Animation.new()
+	var anim: Animation = Animation.new()
 	var e: Variant = _apply_props(anim, p)
 	if ctx.is_err(e):
 		return e
-	var ur := ctx.begin("create animation %s" % full, player)
+	var ur: EditorUndoRedoManager = ctx.begin("create animation %s" % full, player)
 	_add(ur, player, lib, names, anim if not names[1].is_empty() else null)
 	ctx.commit(ctx.file_of(lib))
 	return {"created": full}
+
+
+## Adds the AnimationLibrary file `path` to the player. The scene stores a reference to it.
+func add_library(p: Dictionary) -> Variant:
+	var player: Variant = _player(p)
+	if ctx.is_err(player):
+		return player
+	var name: String = str(p.get("name", ""))
+	var path: String = ctx.normalize_path(str(p.get("path", "")))
+	for bad: String in ["/", ":", ",", "["]:
+		if name.contains(bad):
+			return ctx.err('A library name cannot contain "%s"; pick another name.' % bad)
+	if player.has_animation_library(name):
+		return ctx.err('Library "%s" already exists on %s; pick another name.' % [name, p.node])
+	if not ResourceLoader.exists(path):
+		return ctx.err("%s does not exist." % path)
+	var loaded: Resource = load(path)
+	if loaded == null:
+		return ctx.err("%s does not load; check it with godot_validate resources." % path)
+	if not loaded is AnimationLibrary:
+		return ctx.err("%s is a %s, not an AnimationLibrary." % [path, loaded.get_class()])
+	var lib: AnimationLibrary = loaded
+	# Godot takes the same library only once per player.
+	for other: StringName in player.get_animation_library_list():
+		if player.get_animation_library(other) == lib:
+			return ctx.err('%s is already on %s as "%s".' % [path, p.node, other])
+	var ur: EditorUndoRedoManager = ctx.begin("add library %s" % name, player)
+	_add(ur, player, lib, [name], null)
+	ctx.commit()
+	return {"added": name, "animations": lib.get_animation_list().size()}
 
 
 func remove(p: Dictionary) -> Variant:
 	var t: Variant = _resolve(p)
 	if ctx.is_err(t):
 		return t
-	var ur := ctx.begin("remove animation %s" % p.animation, t.player)
+	var ur: EditorUndoRedoManager = ctx.begin("remove animation %s" % p.animation, t.player)
 	ur.add_do_method(t.lib, "remove_animation", t.name)
 	ur.add_undo_method(t.lib, "add_animation", t.name, t.anim)
 	ur.add_undo_reference(t.anim)
@@ -171,10 +202,10 @@ func set_props(p: Dictionary) -> Variant:
 
 
 func add_track(p: Dictionary) -> Variant:
-	var type := Common.enum_value(TRACK_TYPES, p.get("type", "value"))
+	var type: int = Common.enum_value(TRACK_TYPES, p.get("type", "value"))
 	if type < 0:
 		return ctx.err("type must be one of %s." % ", ".join(TRACK_TYPES))
-	var target := str(p.get("target", ""))
+	var target: String = str(p.get("target", ""))
 	if target.is_empty():
 		return ctx.err(
 			(
@@ -182,7 +213,7 @@ func add_track(p: Dictionary) -> Variant:
 				+ " player's root, then :property)."
 			)
 		)
-	var index := [-1]
+	var index: Array = [-1]
 	var result: Variant = _edit(
 		p,
 		"add %s track %s" % [TRACK_TYPES[type], target],
@@ -191,7 +222,7 @@ func add_track(p: Dictionary) -> Variant:
 				return ctx.err(
 					"%s already has a %s track for %s." % [p.animation, TRACK_TYPES[type], target]
 				)
-			var i := anim.add_track(type, int(p.get("index", -1)))
+			var i: int = anim.add_track(type, int(p.get("index", -1)))
 			anim.track_set_path(i, NodePath(target))
 			index[0] = i
 			return _apply_track(anim, i, p)
@@ -236,14 +267,14 @@ func insert_key(p: Dictionary) -> Variant:
 	var e: Variant = _check_track(t.anim, p)
 	if ctx.is_err(e):
 		return e
-	var i := int(p.track)
-	var time := float(p.get("time", 0.0))
+	var i: int = int(p.track)
+	var time: float = float(p.get("time", 0.0))
 	if time < 0.0:
 		return ctx.err("time must be 0 or more.")
 	var value: Variant = _key_codec.parse_key(t, i, p.get("value"))
 	if ctx.is_err(value):
 		return value
-	var key := [-1]
+	var key: Array = [-1]
 	var result: Variant = _edit(
 		p,
 		"insert key",
@@ -277,7 +308,7 @@ func set_key(p: Dictionary) -> Variant:
 	var e: Variant = _check_track(t.anim, p)
 	if ctx.is_err(e):
 		return e
-	var i := int(p.track)
+	var i: int = int(p.track)
 	var value: Variant = null
 	if p.has("value"):
 		value = _key_codec.parse_key(t, i, p.value)
@@ -290,11 +321,11 @@ func set_key(p: Dictionary) -> Variant:
 			var k: Variant = _key_index(anim, p)
 			if ctx.is_err(k):
 				return k
-			var time := anim.track_get_key_time(i, k)
+			var time: float = anim.track_get_key_time(i, k)
 			var val: Variant = value.value if value != null else null
 			if val == null:
 				val = _key_codec.raw_key(anim, i, k)
-			var tr := float(p.get("transition", anim.track_get_key_transition(i, k)))
+			var tr: float = float(p.get("transition", anim.track_get_key_transition(i, k)))
 			anim.track_remove_key(i, k)
 			_key_codec.insert(anim, i, float(p.get("time", time)), val, tr)
 			return null
@@ -303,26 +334,26 @@ func set_key(p: Dictionary) -> Variant:
 
 ## Moves keys at or after `time` (default 0) by `offset` seconds; grows the length to fit.
 func shift(p: Dictionary) -> Variant:
-	var offset := float(p.get("offset", 0.0))
-	var from := float(p.get("time", 0.0))
+	var offset: float = float(p.get("offset", 0.0))
+	var from: float = float(p.get("time", 0.0))
 	return _edit(
 		p,
 		"shift keys",
 		func(anim: Animation) -> Variant:
-			var end := anim.length
-			for i in anim.get_track_count():
+			var end: float = anim.length
+			for i: int in anim.get_track_count():
 				if p.has("track") and int(p.track) != i:
 					continue
 				var keys: Array = []
-				for k in range(anim.track_get_key_count(i) - 1, -1, -1):
-					var t := anim.track_get_key_time(i, k)
+				for k: int in range(anim.track_get_key_count(i) - 1, -1, -1):
+					var t: float = anim.track_get_key_time(i, k)
 					if t >= from - 0.00001:
 						keys.append(
 							[t, _key_codec.raw_key(anim, i, k), anim.track_get_key_transition(i, k)]
 						)
 						anim.track_remove_key(i, k)
-				for key in keys:
-					var t := maxf(0.0, float(key[0]) + offset)
+				for key: Array in keys:
+					var t: float = maxf(0.0, float(key[0]) + offset)
 					end = maxf(end, t)
 					_key_codec.insert(anim, i, t, key[1], key[2])
 			anim.length = end
@@ -332,16 +363,16 @@ func shift(p: Dictionary) -> Variant:
 
 ## Multiplies every key time and the length by `factor`.
 func scale(p: Dictionary) -> Variant:
-	var factor := float(p.get("factor", 1.0))
+	var factor: float = float(p.get("factor", 1.0))
 	if factor <= 0.0:
 		return ctx.err("factor must be greater than 0.")
 	return _edit(
 		p,
 		"scale time",
 		func(anim: Animation) -> Variant:
-			for i in anim.get_track_count():
+			for i: int in anim.get_track_count():
 				var keys: Array = []
-				for k in range(anim.track_get_key_count(i) - 1, -1, -1):
+				for k: int in range(anim.track_get_key_count(i) - 1, -1, -1):
 					keys.append(
 						[
 							anim.track_get_key_time(i, k),
@@ -350,7 +381,7 @@ func scale(p: Dictionary) -> Variant:
 						]
 					)
 					anim.track_remove_key(i, k)
-				for key in keys:
+				for key: Array in keys:
 					_key_codec.insert(anim, i, float(key[0]) * factor, key[1], key[2])
 			anim.length *= factor
 			return null
@@ -364,14 +395,14 @@ func copy(p: Dictionary) -> Variant:
 	var to: Variant = _player({"scene": p.get("scene", ""), "node": p.get("to", p.node)})
 	if ctx.is_err(to):
 		return to
-	var full := str(p.get("name", t.name))
-	var names := _split(full)
-	var lib := _library(to, names[0])
+	var full: String = str(p.get("name", t.name))
+	var names: Array = _split(full)
+	var lib: AnimationLibrary = _library(to, names[0])
 	if lib.has_animation(names[1]):
 		return ctx.err(
 			'%s already has animation "%s"; pass name: for the copy.' % [p.get("to", p.node), full]
 		)
-	var ur := ctx.begin("copy animation %s" % p.animation, to)
+	var ur: EditorUndoRedoManager = ctx.begin("copy animation %s" % p.animation, to)
 	_add(ur, to, lib, names, t.anim.duplicate(true))
 	ctx.commit(ctx.file_of(lib))
 	return {"created": "%s:%s" % [p.get("to", p.node), full]}
@@ -380,7 +411,7 @@ func copy(p: Dictionary) -> Variant:
 ## Poses the scene at `time` and returns a PNG of it; the pose is reverted afterwards.
 func seek(p: Dictionary) -> Variant:
 	if DisplayServer.get_name() == "headless":
-		var message := (
+		var message: String = (
 			'Seek screenshots need a visible editor; start it with godot_editor {action: "start"}'
 			+ " without headless."
 		)
@@ -392,8 +423,8 @@ func seek(p: Dictionary) -> Variant:
 
 
 func _track(anim: Animation, i: int) -> Dictionary:
-	var type := anim.track_get_type(i)
-	var out := {"type": TRACK_TYPES[type], "target": str(anim.track_get_path(i))}
+	var type: Animation.TrackType = anim.track_get_type(i)
+	var out: Dictionary = {"type": TRACK_TYPES[type], "target": str(anim.track_get_path(i))}
 	if (
 		type
 		in [
@@ -412,11 +443,11 @@ func _track(anim: Animation, i: int) -> Dictionary:
 	if not anim.track_get_interpolation_loop_wrap(i):
 		out.loop_wrap = false
 	var keys: Array = []
-	for k in anim.track_get_key_count(i):
+	for k: int in anim.track_get_key_count(i):
 		var key: Array = [
 			snappedf(anim.track_get_key_time(i, k), 0.0001), _key_codec.key_value(anim, i, k),
 		]
-		var tr := anim.track_get_key_transition(i, k)
+		var tr: float = anim.track_get_key_transition(i, k)
 		if not is_equal_approx(tr, 1.0):
 			key.append(tr)
 		keys.append(key)
@@ -448,7 +479,7 @@ func _apply_props(anim: Animation, p: Dictionary) -> Variant:
 			return ctx.err("length must be greater than 0.")
 		anim.length = float(p.length)
 	if p.has("loop"):
-		var loop := Common.enum_value(LOOP, p.loop)
+		var loop: int = Common.enum_value(LOOP, p.loop)
 		if loop < 0:
 			return ctx.err("loop must be one of %s." % ", ".join(LOOP))
 		anim.loop_mode = loop
@@ -459,12 +490,12 @@ func _apply_props(anim: Animation, p: Dictionary) -> Variant:
 
 func _apply_track(anim: Animation, i: int, p: Dictionary) -> Variant:
 	if p.has("interp"):
-		var v := Common.enum_value(INTERP, p.interp)
+		var v: int = Common.enum_value(INTERP, p.interp)
 		if v < 0:
 			return ctx.err("interp must be one of %s." % ", ".join(INTERP))
 		anim.track_set_interpolation_type(i, v)
 	if p.has("update"):
-		var v := Common.enum_value(UPDATE, p.update)
+		var v: int = Common.enum_value(UPDATE, p.update)
 		if v < 0:
 			return ctx.err("update must be one of %s." % ", ".join(UPDATE))
 		if anim.track_get_type(i) != Animation.TYPE_VALUE:
@@ -483,13 +514,13 @@ func _edit(p: Dictionary, what: String, change: Callable) -> Variant:
 	if ctx.is_err(t):
 		return t
 	var anim: Animation = t.anim
-	var before := _snapshot(anim)
+	var before: Dictionary = _snapshot(anim)
 	var result: Variant = change.call(anim)
 	if ctx.is_err(result):
 		_restore(anim, before)
 		return result
-	var after := _snapshot(anim)
-	var ur := ctx.begin("%s (%s)" % [what, p.animation], t.player)
+	var after: Dictionary = _snapshot(anim)
+	var ur: EditorUndoRedoManager = ctx.begin("%s (%s)" % [what, p.animation], t.player)
 	ur.add_do_method(self, "_restore", anim, after)
 	ur.add_undo_method(self, "_restore", anim, before)
 	ctx.commit(ctx.file_of(anim))
@@ -497,9 +528,9 @@ func _edit(p: Dictionary, what: String, change: Callable) -> Variant:
 
 
 func _snapshot(anim: Animation) -> Dictionary:
-	var out := {}
-	for info in anim.get_property_list():
-		var name := str(info.name)
+	var out: Dictionary = {}
+	for info: Dictionary in anim.get_property_list():
+		var name: String = str(info.name)
 		if (
 			int(info.usage) & PROPERTY_USAGE_STORAGE
 			and name != "resource_path"
@@ -511,7 +542,7 @@ func _snapshot(anim: Animation) -> Dictionary:
 
 func _restore(anim: Animation, snap: Dictionary) -> void:
 	anim.clear()
-	for name in snap:
+	for name: String in snap:
 		anim.set(name, snap[name])
 	anim.emit_changed()
 
@@ -534,7 +565,7 @@ func _resolve(p: Dictionary) -> Variant:
 	var player: Variant = _player(p)
 	if ctx.is_err(player):
 		return player
-	var full := str(p.get("animation", ""))
+	var full: String = str(p.get("animation", ""))
 	if not player.has_animation(full):
 		var names: PackedStringArray = player.get_animation_list()
 		return ctx.err(
@@ -543,7 +574,7 @@ func _resolve(p: Dictionary) -> Variant:
 				% [full, p.node, ", ".join(names) if not names.is_empty() else "none"]
 			)
 		)
-	var names := _split(full)
+	var names: Array = _split(full)
 	return {
 		"player": player,
 		"anim": player.get_animation(full),
@@ -555,7 +586,7 @@ func _resolve(p: Dictionary) -> Variant:
 func _check_track(anim: Animation, p: Dictionary) -> Variant:
 	if not p.has("track"):
 		return ctx.err('Pass track: the track index (see action "read").')
-	var i := int(p.track)
+	var i: int = int(p.track)
 	if i < 0 or i >= anim.get_track_count():
 		return ctx.err(
 			"Track %d does not exist; the animation has %d tracks." % [i, anim.get_track_count()]
@@ -567,16 +598,16 @@ func _key_index(anim: Animation, p: Dictionary) -> Variant:
 	var e: Variant = _check_track(anim, p)
 	if ctx.is_err(e):
 		return e
-	var i := int(p.track)
+	var i: int = int(p.track)
 	if p.has("key"):
-		var k := int(p.key)
+		var k: int = int(p.key)
 		if k < 0 or k >= anim.track_get_key_count(i):
 			return ctx.err(
 				"Key %d does not exist; track %d has %d keys." % [k, i, anim.track_get_key_count(i)]
 			)
 		return k
 	if p.has("time"):
-		var k := anim.track_find_key(i, float(p.time), Animation.FIND_MODE_APPROX)
+		var k: int = anim.track_find_key(i, float(p.time), Animation.FIND_MODE_APPROX)
 		if k < 0:
 			return ctx.err("No key at time %s on track %d." % [p.time, i])
 		return k

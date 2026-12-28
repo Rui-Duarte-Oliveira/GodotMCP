@@ -8,9 +8,9 @@ extends RefCounted
 ## Blend points as {index, animation (or type), position}.
 static func read(ctx: Object, bs: Variant) -> Array:
 	var out: Array = []
-	for i in bs.get_blend_point_count():
+	for i: int in bs.get_blend_point_count():
 		var node: AnimationRootNode = bs.get_blend_point_node(i)
-		var point := {"index": i}
+		var point: Dictionary = {"index": i}
 		if node is AnimationNodeAnimation:
 			point.animation = str(node.animation)
 		else:
@@ -23,7 +23,7 @@ static func read(ctx: Object, bs: Variant) -> Array:
 ## Adds a blend point at `position` (a number on a BlendSpace1D, a Vector2 on a BlendSpace2D).
 static func add(ctx: Object, g: Dictionary, p: Dictionary, made: AnimationRootNode) -> Variant:
 	var bs: Variant = g.graph
-	var one_axis := bs is AnimationNodeBlendSpace1D
+	var one_axis: bool = bs is AnimationNodeBlendSpace1D
 	if not p.has("position"):
 		return ctx.err(
 			"Pass position: %s." % ("a number on the axis" if one_axis else "Vector2(x, y)")
@@ -31,7 +31,7 @@ static func add(ctx: Object, g: Dictionary, p: Dictionary, made: AnimationRootNo
 	var parsed: Dictionary = ctx.parse(p.position, TYPE_FLOAT if one_axis else TYPE_VECTOR2)
 	if ctx.is_err(parsed):
 		return parsed
-	var animation := str(p.get("animation", p.get("name", "")))
+	var animation: String = str(p.get("animation", p.get("name", "")))
 	if made is AnimationNodeAnimation:
 		if animation.is_empty():
 			return ctx.err("Pass animation: the animation this blend point plays.")
@@ -51,8 +51,8 @@ static func add(ctx: Object, g: Dictionary, p: Dictionary, made: AnimationRootNo
 ## Removes the blend point playing animation `name`, or the one at index `name`.
 static func remove(ctx: Object, g: Dictionary, name: String) -> Variant:
 	var bs: Variant = g.graph
-	var index := int(name) if name.is_valid_int() else -1
-	for i in bs.get_blend_point_count():
+	var index: int = int(name) if name.is_valid_int() else -1
+	for i: int in bs.get_blend_point_count():
 		var node: AnimationRootNode = bs.get_blend_point_node(i)
 		if index < 0 and node is AnimationNodeAnimation and str(node.animation) == name:
 			index = i

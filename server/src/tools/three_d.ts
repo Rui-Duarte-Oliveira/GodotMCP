@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { editorSaving } from "../editor/saving.ts";
+import { asOnDisk, editorSaving } from "../editor/saving.ts";
 import { node, optValues, parent, scene, values } from "./params.ts";
 import { defineTool } from "./registry.ts";
 
@@ -59,7 +59,8 @@ export default defineTool({
       desc: "Build or update a MeshLibrary from the MeshInstance3D children of a scene (with StaticBody3D shapes).",
       params: { scene: z.string().describe("source scene"), path: z.string().describe("output .tres") },
       edits: true,
-      run: async (args, ctx) => editorSaving(ctx, "3d.meshlib", args, { paths: [ctx.project.normalize(args.path)] }),
+      run: async (args, ctx) =>
+        editorSaving(ctx, "3d.meshlib", asOnDisk(ctx, args), { paths: [ctx.project.normalize(args.path)] }),
     },
     bake: {
       desc: "Bake a NavigationRegion2D/3D, OccluderInstance3D or LightmapGI (lightmaps need a visible editor/GPU).",

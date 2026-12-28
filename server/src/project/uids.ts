@@ -7,7 +7,7 @@ import { isBinary, newUid, ProjectIndex, type Ref } from "./refs.ts";
 import { removeAttr, setAttr } from "./tscn.ts";
 
 /** Files Godot (4.4+) gives a .uid sidecar because they cannot store a uid themselves. */
-const SIDECAR_EXTS = /\.(gd|gdshader|gdshaderinc|gdextension)$/;
+const SIDECAR_EXTS = /\.(gd|gdshader|gdshaderinc|gdextension)$/i;
 
 /**
  * Godot caches each file's uid by the file's modification time, and its scans (and the next

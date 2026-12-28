@@ -17,7 +17,7 @@ func methods() -> Dictionary:
 
 
 func audit(p: Dictionary) -> Variant:
-	var by_locale := _translations()
+	var by_locale: Dictionary = _translations()
 	if by_locale.is_empty():
 		return ctx.err(
 			(
@@ -26,7 +26,7 @@ func audit(p: Dictionary) -> Variant:
 			)
 		)
 	var locales: Array = p.get("locales", by_locale.keys())
-	for loc in locales:
+	for loc: String in locales:
 		if not by_locale.has(str(loc)):
 			return ctx.err(
 				(
@@ -34,37 +34,37 @@ func audit(p: Dictionary) -> Variant:
 					% [loc, ", ".join(by_locale.keys())]
 				)
 			)
-	var size := Vector2(
+	var size: Vector2 = Vector2(
 		float(ProjectSettings.get_setting("display/window/size/viewport_width", 1152)),
 		float(ProjectSettings.get_setting("display/window/size/viewport_height", 648))
 	)
 	if p.has("size"):
-		var parsed := ctx.parse(p.size, TYPE_VECTOR2)
+		var parsed: Dictionary = ctx.parse(p.size, TYPE_VECTOR2)
 		if parsed.has("_error"):
 			return ctx.err("size: %s" % parsed._error)
 		size = parsed.value
 	var rows: Array = []
-	var checked := 0
-	var vp := SubViewport.new()
+	var checked: int = 0
+	var vp: SubViewport = SubViewport.new()
 	vp.size = Vector2i(size)
 	vp.disable_3d = true
 	vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	# Under the 2D editor viewport the scene gets the project's theme, not the editor's.
 	EditorInterface.get_editor_viewport_2d().add_child(vp)
-	for scene in p.get("scenes", []):
-		var path := ctx.normalize_path(str(scene))
+	for scene: String in p.get("scenes", []):
+		var path: String = ctx.normalize_path(str(scene))
 		var packed: PackedScene = load(path) if ResourceLoader.exists(path) else null
 		if packed == null:
 			vp.queue_free()
 			return ctx.err("Scene %s does not load." % path)
-		for loc in locales:
-			var inst := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
-			var texts := _apply(inst, by_locale[str(loc)])
+		for loc: String in locales:
+			var inst: Node = packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
+			var texts: int = _apply(inst, by_locale[str(loc)])
 			checked += texts
 			vp.add_child(inst)
 			await ctx.plugin.get_tree().process_frame
 			await ctx.plugin.get_tree().process_frame
-			for row in _measure(inst, Rect2(Vector2.ZERO, size)):
+			for row: Dictionary in _measure(inst, Rect2(Vector2.ZERO, size)):
 				if rows.size() < MAX_ROWS:
 					row["scene"] = path
 					row["locale"] = str(loc)
@@ -81,12 +81,12 @@ func audit(p: Dictionary) -> Variant:
 ## pixels off-screen) is listed once with all its locales instead of once per locale.
 func _merge_locales(rows: Array) -> Array:
 	var merged: Array = []
-	var by_key := {}
+	var by_key: Dictionary = {}
 	for row: Dictionary in rows:
-		var key_row := row.duplicate()
+		var key_row: Dictionary = row.duplicate()
 		key_row.erase("locale")
 		key_row.erase("text")
-		var key := JSON.stringify(key_row, "", true)
+		var key: String = JSON.stringify(key_row, "", true)
 		if by_key.has(key):
 			var first: Dictionary = by_key[key]
 			if first.has("locale"):
@@ -102,8 +102,8 @@ func _merge_locales(rows: Array) -> Array:
 
 ## locale -> [Translation] from the project setting.
 func _translations() -> Dictionary:
-	var out := {}
-	for path in ProjectSettings.get_setting(
+	var out: Dictionary = {}
+	for path: String in ProjectSettings.get_setting(
 		"internationalization/locale/translations", PackedStringArray()
 	):
 		if not ResourceLoader.exists(path):
@@ -131,10 +131,10 @@ func _apply(root: Node, translations: Array) -> int:
 		stack.append_array(n.get_children())
 		if _is_text(n) and not str(n.get("text")).is_empty() and _auto_translates(n, root):
 			targets.append(n)
-	for n in targets:
-		var key := StringName(str(n.get("text")))
+	for n: Node in targets:
+		var key: StringName = StringName(str(n.get("text")))
 		for t: Translation in translations:
-			var msg := t.get_message(key)
+			var msg: StringName = t.get_message(key)
 			if not String(msg).is_empty():
 				n.set("text", String(msg))
 				break
@@ -146,9 +146,9 @@ func _apply(root: Node, translations: Array) -> int:
 ## Node.can_auto_translate() cannot be used: the instance is not in the tree yet, and Godot 4.4
 ## answers it only for nodes in the tree.
 func _auto_translates(n: Node, root: Node) -> bool:
-	var at := n
+	var at: Node = n
 	while at != null:
-		var mode := at.auto_translate_mode
+		var mode: Node.AutoTranslateMode = at.auto_translate_mode
 		if mode != Node.AUTO_TRANSLATE_MODE_INHERIT:
 			return mode == Node.AUTO_TRANSLATE_MODE_ALWAYS
 		if at == root:
@@ -163,7 +163,7 @@ func _is_text(n: Node) -> bool:
 
 func _measure(root: Node, screen: Rect2) -> Array:
 	var rows: Array = []
-	var with_text := _text_holders(root)
+	var with_text: Dictionary = _text_holders(root)
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_front()
@@ -172,12 +172,12 @@ func _measure(root: Node, screen: Rect2) -> Array:
 		if not with_text.has(n) or not (n as Control).is_visible_in_tree():
 			continue
 		var c: Control = n
-		var row := {}
-		var managed := c.get_parent() is Container
+		var row: Dictionary = {}
+		var managed: bool = c.get_parent() is Container
 		if _is_text(c) and not str(c.get("text")).is_empty():
 			row = _text_fit(c)
 		if row.is_empty() and not managed:
-			var designed := _designed_size(c, screen.size)
+			var designed: Vector2 = _designed_size(c, screen.size)
 			if c.size.x > designed.x + 0.5 or c.size.y > designed.y + 0.5:
 				row = {"kind": "grows", "size": _vec(designed), "need": _vec(c.size)}
 		if (
@@ -185,7 +185,7 @@ func _measure(root: Node, screen: Rect2) -> Array:
 			and c.size != Vector2.ZERO
 			and not screen.encloses(c.get_global_rect().grow(-0.5))
 		):
-			var r := c.get_global_rect()
+			var r: Rect2 = c.get_global_rect()
 			row = {
 				"kind": "offscreen",
 				"rect": "Rect2(%d, %d, %d, %d)" % [r.position.x, r.position.y, r.size.x, r.size.y],
@@ -200,14 +200,14 @@ func _measure(root: Node, screen: Rect2) -> Array:
 
 ## Controls that show text, and the controls containing them.
 func _text_holders(root: Node) -> Dictionary:
-	var out := {}
+	var out: Dictionary = {}
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
 		stack.append_array(n.get_children())
 		if not _is_text(n) or str(n.get("text")).is_empty():
 			continue
-		var at := n
+		var at: Node = n
 		while at is Control and not out.has(at):
 			out[at] = true
 			if at == root:
@@ -218,7 +218,7 @@ func _text_holders(root: Node) -> Dictionary:
 
 ## Size the anchors and offsets ask for, before the minimum size makes the control grow.
 func _designed_size(c: Control, screen: Vector2) -> Vector2:
-	var parent_size := screen
+	var parent_size: Vector2 = screen
 	if c.get_parent() is Control:
 		parent_size = (c.get_parent() as Control).size
 	return Vector2(
@@ -232,12 +232,12 @@ func _text_fit(c: Control) -> Dictionary:
 	if c is RichTextLabel:
 		return _rich_text_fit(c as RichTextLabel)
 	var style: StyleBox = c.get_theme_stylebox("normal")
-	var avail := c.size - (style.get_minimum_size() if style != null else Vector2.ZERO)
-	var clip := (
+	var avail: Vector2 = c.size - (style.get_minimum_size() if style != null else Vector2.ZERO)
+	var clip: bool = (
 		bool(c.get("clip_text"))
 		or int(c.get("text_overrun_behavior")) != TextServer.OVERRUN_NO_TRIMMING
 	)
-	var wraps := "autowrap_mode" in c and int(c.get("autowrap_mode")) != TextServer.AUTOWRAP_OFF
+	var wraps: bool = "autowrap_mode" in c and int(c.get("autowrap_mode")) != TextServer.AUTOWRAP_OFF
 	if c is Label and wraps:
 		var label: Label = c
 		if label.get_line_count() > label.get_visible_line_count():
@@ -250,12 +250,12 @@ func _text_fit(c: Control) -> Dictionary:
 	if not clip:
 		return {}
 	var font: Font = c.get_theme_font("font")
-	var font_size := c.get_theme_font_size("font_size")
-	var text := str(c.get("text"))
+	var font_size: int = c.get_theme_font_size("font_size")
+	var text: String = str(c.get("text"))
 	if c is Label and (c as Label).uppercase:
 		text = text.to_upper()
-	var width := 0.0
-	for line in text.split("\n"):
+	var width: float = 0.0
+	for line: String in text.split("\n"):
 		width = maxf(width, font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
 	if c is Button and (c as Button).icon != null:
 		width += (c as Button).icon.get_width() + c.get_theme_constant("h_separation")
@@ -271,7 +271,7 @@ func _text_fit(c: Control) -> Dictionary:
 func _rich_text_fit(rtl: RichTextLabel) -> Dictionary:
 	if rtl.fit_content or rtl.scroll_active:
 		return {}
-	var need := Vector2(rtl.get_content_width(), rtl.get_content_height())
+	var need: Vector2 = Vector2(rtl.get_content_width(), rtl.get_content_height())
 	if need.y > rtl.size.y + 0.5:
 		return {"kind": "truncated", "size": _vec(rtl.size), "need": _vec(need)}
 	return {}

@@ -12,12 +12,12 @@ const Value := preload("res://addons/godot_mcp/core/value.gd")
 const STACK_WAIT_MS := 1500
 const CANCEL_WAIT_MS := 2000
 
-var _states := {}  # session_id -> "started" | "stopped" | "breaked"
-var _ready_sessions := {}  # session_id -> the game's process id, once the runtime said hello
+var _states: Dictionary = {}  # session_id -> "started" | "stopped" | "breaked"
+var _ready_sessions: Dictionary = {}  # session_id -> the game's process id, once the runtime said hello
 ## session_id -> {reason, can_debug, stack: [{file, line, function}]} while it is stopped.
-var _breaks := {}
-var _hooked := {}  # session_id -> the ScriptEditorDebugger whose signals we listen to
-var _next_id := 1
+var _breaks: Dictionary = {}
+var _hooked: Dictionary = {}  # session_id -> the ScriptEditorDebugger whose signals we listen to
+var _next_id: int = 1
 
 
 func _has_capture(prefix: String) -> bool:
@@ -32,7 +32,7 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 		"mcp:response":
 			response_received.emit(int(msg.get("id", -1)), msg)
 		"mcp:event":
-			var event := str(msg.get("event", ""))
+			var event: String = str(msg.get("event", ""))
 			if event == "hello":
 				_ready_sessions[session_id] = int(msg.data.pid)
 			game_event.emit(session_id, event, msg.get("data", {}))
@@ -40,7 +40,7 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 
 
 func _setup_session(session_id: int) -> void:
-	var session := get_session(session_id)
+	var session: EditorDebuggerSession = get_session(session_id)
 	_states[session_id] = "stopped"
 	_hook.call_deferred(session_id)
 	session.started.connect(
@@ -75,8 +75,8 @@ func break_info(session_id: int) -> Dictionary:
 	var info: Dictionary = _breaks.get(session_id, {})
 	if info.is_empty():
 		return {}
-	var stack := _stack(session_id)
-	var out := {"reason": str(info.reason), "can_debug": bool(info.can_debug), "stack": []}
+	var stack: Array = _stack(session_id)
+	var out: Dictionary = {"reason": str(info.reason), "can_debug": bool(info.can_debug), "stack": []}
 	for frame: Dictionary in stack:
 		out.stack.append(
 			(
@@ -92,8 +92,8 @@ func break_info(session_id: int) -> Dictionary:
 
 ## The stack of a break arrives a little after the break itself (over a second later on 4.4).
 func wait_stack(session_id: int) -> void:
-	var tree := Engine.get_main_loop() as SceneTree
-	var deadline := Time.get_ticks_msec() + STACK_WAIT_MS
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var deadline: int = Time.get_ticks_msec() + STACK_WAIT_MS
 	while (
 		state(session_id) == "breaked"
 		and _stack(session_id).is_empty()
@@ -104,10 +104,10 @@ func wait_stack(session_id: int) -> void:
 
 ## One sentence on why the game is stopped, for refusals.
 func paused_text(session_id: int) -> String:
-	var info := break_info(session_id)
+	var info: Dictionary = break_info(session_id)
 	if info.is_empty():
 		return 'The game is paused at a breakpoint; continue it with godot_debug {action: "continue"}.'
-	var where := " at %s:%d" % [info.file, info.line] if info.has("file") else ""
+	var where: String = " at %s:%d" % [info.file, info.line] if info.has("file") else ""
 	if info.can_debug:
 		return (
 			'The game is paused at a breakpoint%s; continue it with godot_debug {action: "continue"}.'
@@ -124,12 +124,12 @@ func paused_text(session_id: int) -> String:
 
 ## Resumes a stopped game through the editor's debugger, as its Continue button does.
 func continue_game(session_id: int) -> bool:
-	var session := get_session(session_id)
+	var session: EditorDebuggerSession = get_session(session_id)
 	if session == null or state(session_id) != "breaked":
 		return false
 	session.send_message("continue", [])
-	var tree := Engine.get_main_loop() as SceneTree
-	var deadline := Time.get_ticks_msec() + 3000
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var deadline: int = Time.get_ticks_msec() + 3000
 	while state(session_id) == "breaked" and Time.get_ticks_msec() < deadline:
 		await tree.process_frame
 	return state(session_id) != "breaked"
@@ -137,7 +137,7 @@ func continue_game(session_id: int) -> bool:
 
 ## Newest active session, or -1.
 func newest_session() -> int:
-	var ids := active_sessions()
+	var ids: Array[int] = active_sessions()
 	return ids[-1] if not ids.is_empty() else -1
 
 
@@ -176,26 +176,26 @@ func call_game(
 	if state(session_id) == "breaked":
 		await wait_stack(session_id)
 		return {"_error": paused_text(session_id)}
-	var session := get_session(session_id)
+	var session: EditorDebuggerSession = get_session(session_id)
 	if session == null or not session.is_active():
 		return {"_error": "That game is no longer running."}
 	# A file godot_exec runs is on the stack under its own path (Godot 4.6+), not under SNIPPET_DIR.
-	var own_file := str(params.file) if method == "exec" and params.has("file") else ""
+	var own_file: String = str(params.file) if method == "exec" and params.has("file") else ""
 	if method == "ext.call":
 		own_file = "res://mcp/commands.gd"
-	var id := _next_id
+	var id: int = _next_id
 	_next_id += 1
-	var reply := {}
-	var on_response := func(rid: int, msg: Dictionary) -> void:
+	var reply: Dictionary = {}
+	var on_response: Callable = func(rid: int, msg: Dictionary) -> void:
 		if rid == id:
 			reply.merge(msg)
-	var send := func(msg: Dictionary) -> void:
+	var send: Callable = func(msg: Dictionary) -> void:
 		session.send_message("mcp:request", [JSON.stringify(msg, "", false, true)])
 	response_received.connect(on_response)
 	send.call({"id": id, "method": method, "params": params})
-	var deadline := Time.get_ticks_msec() + timeout_ms
-	var cancelled := false
-	var tree := Engine.get_main_loop() as SceneTree
+	var deadline: int = Time.get_ticks_msec() + timeout_ms
+	var cancelled: bool = false
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
 	while reply.is_empty() and session.is_active():
 		if Time.get_ticks_msec() >= deadline:
 			if cancelled:
@@ -224,7 +224,7 @@ func call_game(
 ## The editor's own debugger panel of a session knows why the game stopped (the error text and
 ## stack), which EditorDebuggerSession does not expose; listen to its signals.
 func _hook(session_id: int) -> void:
-	var panels := EditorInterface.get_base_control().find_children(
+	var panels: Array[Node] = EditorInterface.get_base_control().find_children(
 		"*", "ScriptEditorDebugger", true, false
 	)
 	if session_id >= panels.size() or _hooked.get(session_id) == panels[session_id]:
@@ -261,7 +261,7 @@ func _stack(session_id: int) -> Array:
 	if panel == null or not is_instance_valid(panel):
 		return []
 	for tree: Tree in panel.find_children("*", "Tree", true, false):
-		var item := tree.get_root().get_first_child() if tree.get_root() != null else null
+		var item: TreeItem = tree.get_root().get_first_child() if tree.get_root() != null else null
 		var frames: Array = []
 		while (
 			item != null
@@ -287,7 +287,7 @@ func _no_reply_error(
 	# A breakpoint or error hit while handling the request (e.g. input that runs the code under
 	# debug).
 	if state(session_id) == "breaked":
-		var info := break_info(session_id)
+		var info: Dictionary = break_info(session_id)
 		if info.is_empty() or info.can_debug:
 			return {
 				"_error":
@@ -333,6 +333,6 @@ func _snippet_error_break(session_id: int, own_file: String) -> bool:
 		return false
 	return _stack(session_id).any(
 		func(frame: Dictionary) -> bool:
-			var file := str(frame.get("file", ""))
+			var file: String = str(frame.get("file", ""))
 			return Snippet.is_snippet_file(file) or (not own_file.is_empty() and file == own_file)
 	)

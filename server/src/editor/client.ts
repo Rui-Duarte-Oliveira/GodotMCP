@@ -30,12 +30,18 @@ export interface EditorExit {
   output?: string;
 }
 
+/** The text of open dialogs, for messages. */
+export const dialogText = (dialogs: NonNullable<PingReply["dialogs"]>): string =>
+  `"${dialogs.map((d) => (typeof d === "string" ? d : [d.title, d.text, ...(d.items ?? [])].filter(Boolean).join(" "))).join('"; "')}"`;
+
 /** What `ping` reports: answered outside the editor's request queue. */
 export interface PingReply {
   queued: number;
   scanning: boolean;
   running?: string;
   running_ms?: number;
+  /** Name of an unsaved resource change made outside MCP. */
+  unsaved_action?: string;
   dialogs?: Array<{ title: string; items?: string[]; text?: string } | string>;
 }
 
@@ -267,7 +273,7 @@ export class EditorClient {
       return `The editor did not answer ${method} within ${secs} s and does not respond at all: its main thread is blocked (an import, a long operation, or a freeze). godot_status shows when it answers again; godot_editor {action: "stop", force: true} ends a frozen editor.`;
     }
     if (ping.dialogs?.length) {
-      return `The editor did not finish ${method} within ${secs} s; it is showing a dialog: "${ping.dialogs.map((d) => (typeof d === "string" ? d : [d.title, d.text, ...(d.items ?? [])].filter(Boolean).join(" "))).join('"; "')}". Ask the developer to answer it, then check the state before retrying.`;
+      return `The editor did not finish ${method} within ${secs} s; it is showing a dialog: ${dialogText(ping.dialogs)}. Ask the developer to answer it, then check the state before retrying.`;
     }
     return `The editor did not finish ${method} within ${secs} s (still working); it may still have applied it, so check the state before retrying.`;
   }

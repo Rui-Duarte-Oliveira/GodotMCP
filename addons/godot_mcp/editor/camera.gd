@@ -28,7 +28,7 @@ func methods() -> Dictionary:
 
 
 func camera(p: Dictionary) -> Variant:
-	var target := str(p.get("target", ""))
+	var target: String = str(p.get("target", ""))
 	if target.is_empty():
 		target = "3d" if Common.current_screen() == "3D" else "2d"
 	if target == "2d":
@@ -41,23 +41,23 @@ func camera(p: Dictionary) -> Variant:
 func _camera_2d(p: Dictionary) -> Variant:
 	if p.get("view") != null:
 		return ctx.err('view applies to the 3D camera; pass target: "3d".')
-	var editor := _find(EditorInterface.get_base_control(), "CanvasItemEditor")
+	var editor: Node = _find(EditorInterface.get_base_control(), "CanvasItemEditor")
 	if editor == null:
 		return ctx.err("The 2D editor was not found.")
-	var moves := p.get("zoom") != null or p.get("center") != null or p.get("node") != null
-	var tree := ctx.plugin.get_tree()
+	var moves: bool = p.get("zoom") != null or p.get("center") != null or p.get("node") != null
+	var tree: SceneTree = ctx.plugin.get_tree()
 	if moves:
-		var before := ctx.current_scene_path()
+		var before: String = ctx.current_scene_path()
 		if not str(p.get("scene", "")).is_empty():
 			var opened: Variant = ctx.scene_root(str(p.scene))
 			if ctx.is_err(opened):
 				return opened
-		var switched := not (editor as Control).is_visible_in_tree()
+		var switched: bool = not (editor as Control).is_visible_in_tree()
 		EditorInterface.set_main_screen_editor("2D")
 		# A tab switch (or a scene edited in the background) restores that scene's saved view a few
 		# frames later, which would overwrite a move made right away.
 		if switched or ctx.current_scene_path() != before:
-			for i in 3:
+			for i: int in 3:
 				await tree.process_frame
 	if p.get("zoom") != null:
 		var zoomed: Variant = _zoom_2d(editor, float(p.zoom))
@@ -70,13 +70,13 @@ func _camera_2d(p: Dictionary) -> Variant:
 		editor.call("center_at", point)
 	if moves:
 		await tree.process_frame
-	var view := _view_2d()
+	var view: Dictionary = _view_2d()
 	# The view can still be restored once after the move; put it back where it was asked to be.
 	if point != null and (view.center as Vector2).distance_to(point) > 2.0 / float(view.zoom):
 		if p.get("zoom") != null:
 			_find(editor, "EditorZoomWidget").emit_signal("zoom_changed", float(p.zoom))
 		editor.call("center_at", point)
-		for i in 2:
+		for i: int in 2:
 			await tree.process_frame
 		view = _view_2d()
 	return {
@@ -90,7 +90,7 @@ func _camera_2d(p: Dictionary) -> Variant:
 func _zoom_2d(editor: Node, zoom: float) -> Variant:
 	if zoom <= 0.0:
 		return ctx.err("zoom must be greater than 0 (1 = 100%).")
-	var widget := _find(editor, "EditorZoomWidget")
+	var widget: Node = _find(editor, "EditorZoomWidget")
 	if widget == null:
 		return ctx.err("The 2D zoom control was not found.")
 	widget.emit_signal("zoom_changed", zoom)
@@ -117,7 +117,7 @@ func _point_2d(p: Dictionary) -> Variant:
 				)
 			)
 	elif p.get("center") != null:
-		var parsed := ctx.parse(p.center, TYPE_VECTOR2)
+		var parsed: Dictionary = ctx.parse(p.center, TYPE_VECTOR2)
 		if parsed.has("_error"):
 			return parsed
 		point = parsed.value
@@ -125,22 +125,22 @@ func _point_2d(p: Dictionary) -> Variant:
 
 
 func _view_2d() -> Dictionary:
-	var viewport := EditorInterface.get_editor_viewport_2d()
-	var xform := viewport.global_canvas_transform
-	var zoom_now := xform.x.x
+	var viewport: SubViewport = EditorInterface.get_editor_viewport_2d()
+	var xform: Transform2D = viewport.global_canvas_transform
+	var zoom_now: float = xform.x.x
 	return {"zoom": zoom_now, "center": (Vector2(viewport.size) / 2.0 - xform.origin) / zoom_now}
 
 
 func _camera_3d(p: Dictionary) -> Variant:
 	if p.get("zoom") != null or p.get("center") != null:
 		return ctx.err('zoom and center apply to the 2D view; pass target: "2d".')
-	var viewport := EditorInterface.get_editor_viewport_3d(0)
+	var viewport: SubViewport = EditorInterface.get_editor_viewport_3d(0)
 	var host: Node = viewport
 	while host != null and not host.is_class("Node3DEditorViewport"):
 		host = host.get_parent()
 	if host == null:
 		return ctx.err("The 3D editor viewport was not found.")
-	var cam := viewport.get_camera_3d()
+	var cam: Camera3D = viewport.get_camera_3d()
 	var plan: Variant = _plan_3d(p)
 	if ctx.is_err(plan):
 		return plan
@@ -149,17 +149,17 @@ func _camera_3d(p: Dictionary) -> Variant:
 	if steps.is_empty() and projection.is_empty():
 		return _state_3d(cam)
 	EditorInterface.set_main_screen_editor("3D")
-	var tree := ctx.plugin.get_tree()
+	var tree: SceneTree = ctx.plugin.get_tree()
 	await tree.process_frame
 	var pressed: Variant = await _press_3d(host, cam, steps, projection)
 	if ctx.is_err(pressed):
 		return pressed
 	# The editor does not draw very small easing steps, so the camera can hold still for a few
 	# frames and then move once more. Wait for a pause.
-	var last := cam.global_transform
-	var moved := Time.get_ticks_msec()
-	var deadline := moved + 3000
-	var still := 0
+	var last: Transform3D = cam.global_transform
+	var moved: int = Time.get_ticks_msec()
+	var deadline: int = moved + 3000
+	var still: int = 0
 	while (still < 4 or Time.get_ticks_msec() - moved < 200) and Time.get_ticks_msec() < deadline:
 		await tree.process_frame
 		still += 1
@@ -174,15 +174,15 @@ func _camera_3d(p: Dictionary) -> Variant:
 ## A node to focus on is selected here.
 func _plan_3d(p: Dictionary) -> Variant:
 	var steps: Array[String] = []
-	var projection := ""
+	var projection: String = ""
 	if p.get("view") != null:
-		var view := str(p.view).to_lower()
+		var view: String = str(p.view).to_lower()
 		if view in ["orthogonal", "perspective"]:
 			projection = view
 		elif VIEW_ITEMS.has(view) and not view in ["focus", "switch"]:
 			steps.append(view)
 		else:
-			var message := (
+			var message: String = (
 				'Unknown view "%s"; use top, bottom, left, right, front, rear, orthogonal or perspective.'
 				% view
 			)
@@ -198,7 +198,7 @@ func _plan_3d(p: Dictionary) -> Variant:
 					% [p.node, (n as Node).get_class()]
 				)
 			)
-		var selection := EditorInterface.get_selection()
+		var selection: EditorSelection = EditorInterface.get_selection()
 		selection.clear()
 		selection.add_node(n)
 		steps.append("focus")
@@ -208,30 +208,30 @@ func _plan_3d(p: Dictionary) -> Variant:
 ## Presses each step a frame apart, then switches projection if it differs. Returns null or an
 ## error.
 func _press_3d(host: Node, cam: Camera3D, steps: Array[String], projection: String) -> Variant:
-	var tree := ctx.plugin.get_tree()
-	for step in steps:
-		var error := _press(host, step)
+	var tree: SceneTree = ctx.plugin.get_tree()
+	for step: String in steps:
+		var error: String = _press(host, step)
 		if not error.is_empty():
 			return ctx.err(error)
 		await tree.process_frame
 	if not projection.is_empty():
 		if (cam.projection == Camera3D.PROJECTION_ORTHOGONAL) != (projection == "orthogonal"):
-			var error := _press(host, "switch")
+			var error: String = _press(host, "switch")
 			if not error.is_empty():
 				return ctx.err(error)
 	return null
 
 
 func _state_3d(cam: Camera3D) -> Dictionary:
-	var ortho := cam.projection == Camera3D.PROJECTION_ORTHOGONAL
-	var xf := cam.global_transform
-	var snapped := Transform3D(
+	var ortho: bool = cam.projection == Camera3D.PROJECTION_ORTHOGONAL
+	var xf: Transform3D = cam.global_transform
+	var snapped: Transform3D = Transform3D(
 		Basis(
 			xf.basis.x.snappedf(0.0001), xf.basis.y.snappedf(0.0001), xf.basis.z.snappedf(0.0001)
 		),
 		xf.origin.snappedf(0.001)
 	)
-	var result := {"target": "3d", "transform": ctx.out(snapped), "orthogonal": ortho}
+	var result: Dictionary = {"target": "3d", "transform": ctx.out(snapped), "orthogonal": ortho}
 	if ortho:
 		result.size = snappedf(cam.size, 0.001)
 	else:
@@ -243,12 +243,12 @@ func _state_3d(cam: Camera3D) -> Dictionary:
 func _press(host: Node, item: String) -> String:
 	var spec: Array = VIEW_ITEMS[item]
 	var wanted: Shortcut = null
-	var settings := EditorInterface.get_editor_settings()
+	var settings: EditorSettings = EditorInterface.get_editor_settings()
 	if settings.has_method("get_shortcut"):
 		wanted = settings.call("get_shortcut", spec[0])
 	for menu: PopupMenu in host.find_children("*", "PopupMenu", true, false):
-		for i in menu.item_count:
-			var shortcut := menu.get_item_shortcut(i)
+		for i: int in menu.item_count:
+			var shortcut: Shortcut = menu.get_item_shortcut(i)
 			var hit: bool = (
 				shortcut != null and shortcut == wanted
 				if wanted != null
@@ -261,5 +261,5 @@ func _press(host: Node, item: String) -> String:
 
 
 func _find(under: Node, cls: String) -> Node:
-	var found := under.find_children("*", cls, true, false)
+	var found: Array[Node] = under.find_children("*", cls, true, false)
 	return found[0] if not found.is_empty() else null

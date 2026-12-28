@@ -6,7 +6,7 @@ import { fileHash, listed } from "../project/fs_helpers.ts";
 
 /** Godot can emit scene_saved and clear the dirty flag even when the final rename failed. */
 async function saveFailed(ctx: Ctx, paths: string[], play = false): Promise<never> {
-  const scenes = paths.filter((path) => /\.(tscn|scn)$/.test(path));
+  const scenes = paths.filter((path) => /\.(tscn|scn)$/i.test(path));
   if (scenes.length) await ctx.editor.call("files.save_failed", { paths: scenes, play });
   fail(`Godot did not write ${listed(paths)}; check the Output panel and retry.`);
 }
@@ -39,13 +39,13 @@ export async function savingScenes<T extends Record<string, unknown>>(
   save: () => Promise<T>,
   mode: "single" | "all" | "play" = "single",
 ): Promise<Omit<T, "others"> & { also_saved?: string[] }> {
-  const scenes = paths.filter((path) => /^res:\/\/.+\.(tscn|scn)$/.test(path));
+  const scenes = paths.filter((path) => /^res:\/\/.+\.(tscn|scn)$/i.test(path));
   const written = (reply: T) => [reply.saved ?? []].flat() as string[];
   // Godot can rewrite clean tabs on play and save_all. Back those up and check for
   // outside changes as usual, but a skipped clean tab has no edit to lose.
   const required =
     mode === "single" || !scenes.length ? scenes : (await ctx.unsavedScenes()).filter((path) => scenes.includes(path));
-  const scripts = mode === "play" ? paths.filter((p) => p.endsWith(".gd")) : [];
+  const scripts = mode === "play" ? paths.filter((p) => /\.gd$/i.test(p)) : [];
   const files = [...scenes, ...scripts];
   const wrote = ctx.files.prepareEditorSave(files, required);
   const checked = async () => {
@@ -74,10 +74,22 @@ async function savingAlong<T extends Record<string, unknown>>(
   options: EditorSaveOptions<T> = {},
 ): Promise<T & { also_saved?: string[] }> {
   const cached = (await ctx.editor.call<string[]>("editor.cached_files")).filter((path) => !paths.includes(path));
+  // A pending change made outside MCP does not name its file, so any resource written now may hold
+  // it. Revert asks before it drops one of them, so never save without knowing whether there is one.
+  const state = await ctx.editor.ping(15000);
+  if (!state)
+    fail("The editor did not answer, so nothing was saved; save again when godot_status shows it responding.");
+  const outside = state.unsaved_action !== undefined;
+  const resources = paths.filter((path) => /\.(tres|res)$/i.test(path));
+  const recordOthers = async (failed = false) => {
+    const also = await recordOtherSaves(ctx, before, failed);
+    if (outside) ctx.files.savedWithOthers([...also, ...resources]);
+    return also;
+  };
   // A scene save can also flush unrelated script tabs. Play already includes them in paths.
-  const scripts = paths.some((path) => /\.(tscn|scn)$/.test(path))
+  const scripts = paths.some((path) => /\.(tscn|scn)$/i.test(path))
     ? (await ctx.files.unsavedScripts()).filter(
-        (path) => path.startsWith("res://") && path.endsWith(".gd") && !paths.includes(path),
+        (path) => path.startsWith("res://") && /\.gd$/i.test(path) && !paths.includes(path),
       )
     : [];
   const wrote = ctx.files.prepareEditorSave(scripts);
@@ -93,15 +105,11 @@ async function savingAlong<T extends Record<string, unknown>>(
     });
   } catch (error) {
     // Files written before the failure stay revertible, but the caller needs the save's own error.
-    await recordOtherSaves(ctx, before, true).catch((e: Error) =>
-      log(`Could not check the other files of a failed save: ${e.message}`),
-    );
+    await recordOthers(true).catch((e: Error) => log(`Could not check the other files of a failed save: ${e.message}`));
     throw error;
   }
   const known = options.reported?.(result) ?? [];
-  const also = [...(await recordOtherSaves(ctx, before)), ...scripts.filter(wrote)].filter(
-    (path) => !known.includes(path),
-  );
+  const also = [...(await recordOthers()), ...scripts.filter(wrote)].filter((path) => !known.includes(path));
   return also.length ? { ...result, also_saved: also } : result;
 }
 
@@ -129,7 +137,7 @@ export async function saveFiles(ctx: Ctx, given: string[], overwrite = false) {
   for (const path of paths) {
     if (!existsSync(ctx.project.abs(path))) fail(`Resource ${path} does not exist; create it first.`);
   }
-  const scenes = paths.filter((path) => /\.(tscn|scn)$/.test(path));
+  const scenes = paths.filter((path) => /\.(tscn|scn)$/i.test(path));
   if (scenes.length) await ctx.editor.call("files.check_save", { paths: scenes, overwrite });
   const wrote = ctx.files.prepareEditorSave(paths);
   return savingAlong(
@@ -162,12 +170,41 @@ export async function sceneOrCurrent(ctx: Ctx, given?: string): Promise<string> 
   return (await ctx.editor.call<{ open: string }>("scene.open", {})).open;
 }
 
+/** The scene to save. Any agent's read can change the current scene, so a clean one is no safe guess. */
+export async function sceneToSave(ctx: Ctx, given?: string): Promise<string> {
+  const path = await sceneOrCurrent(ctx, given);
+  if (given) return path;
+  const unsaved = await ctx.unsavedScenes();
+  if (path && unsaved.length && !unsaved.includes(path))
+    fail(
+      `${path} has no unsaved changes, but ${listed(unsaved)} ${unsaved.length === 1 ? "has" : "have"}; pass scene to say which one to save.`,
+    );
+  return path;
+}
+
+/**
+ * Editor params with their resource and scene files spelled as on disk. For another spelling (item.tres for
+ * Item.TRES on Windows and macOS) Godot loads a second copy and misses changes in the first.
+ */
+export function asOnDisk<T extends Record<string, unknown>>(ctx: Ctx, params: T): T {
+  const spelled: Record<string, unknown> = { ...params };
+  for (const key of ["path", "to", "scene"]) {
+    const given = spelled[key];
+    if (typeof given === "string" && /\.(tres|res|tscn|scn)$/i.test(given)) spelled[key] = ctx.project.normalize(given);
+  }
+  return spelled as T;
+}
+
 /**
  * Runs an editing editor method or a batch. An edit that also saves resource files of its own
  * (a shape or material in a .tres) refuses before it changes anything and names them; the call is
  * then repeated with those files change-checked, backed up and tracked like any agent write.
  */
 export async function editorEdit(ctx: Ctx, method: string, params: Record<string, unknown>): Promise<unknown> {
+  params =
+    method === "batch" && Array.isArray(params.ops)
+      ? { ...params, ops: params.ops.map((op) => ({ ...op, params: asOnDisk(ctx, op.params) })) }
+      : asOnDisk(ctx, params);
   // A deferred save runs after the undo step. Catch a stale or read-only target before applying any op.
   const calls: { method: string; params: Record<string, unknown> }[] =
     method === "batch" && Array.isArray(params.ops) ? params.ops : [{ method, params }];
@@ -180,6 +217,8 @@ export async function editorEdit(ctx: Ctx, method: string, params: Record<string
   const creates = new Set<string>();
   for (const call of calls) {
     if (call.method !== "resource.create" || typeof call.params.path !== "string") continue;
+    // The addon resolves a uid and then names the file that needs a backup.
+    if (call.params.path.startsWith("uid://")) continue;
     const path = ctx.project.normalize(call.params.path);
     // Let the addon return its usual "already exists" error before requesting a backup.
     if (call.params.replace || !existsSync(ctx.project.abs(path))) creates.add(path);
@@ -214,7 +253,7 @@ async function applyEdit(
       const save = () => ctx.editor.call<Record<string, unknown>>("files.backed_up", { paths, method, params });
       if (method === "editor.dialog") {
         // The resave button overwrites the active scene without returning a saved list.
-        const scenes = paths.filter((path) => /\.(tscn|scn)$/.test(path));
+        const scenes = paths.filter((path) => /\.(tscn|scn)$/i.test(path));
         const wrote = ctx.files.prepareEditorSave(scenes);
         return await savingAlong(
           ctx,

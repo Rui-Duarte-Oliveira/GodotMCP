@@ -203,8 +203,8 @@ export async function addAutoload(
   if (!/^[A-Za-z_]\w*$/.test(name)) fail(`"${name}" is not a valid autoload name; use an identifier like GameState.`);
   const res = ctx.project.normalize(path);
   if (!existsSync(ctx.project.abs(res))) fail(`${res} does not exist; create the script or scene first.`);
-  if (!/\.(gd|cs|tscn|scn)$/.test(res)) fail(`Autoloads must be a script or scene; ${res} is neither.`);
-  if (res.endsWith(".gd")) {
+  if (!/\.(gd|cs|tscn|scn)$/i.test(res)) fail(`Autoloads must be a script or scene; ${res} is neither.`);
+  if (/\.gd$/i.test(res)) {
     const base = outline(readFileSync(ctx.project.abs(res), "utf8")).extends ?? "RefCounted";
     if (NOT_NODE.has(base)) fail(`${res} extends ${base}; an autoload script must extend Node (or a Node class).`);
   }
@@ -425,7 +425,7 @@ export function features(ctx: Ctx): Record<string, unknown> {
   const overrides = new Set<string>();
   for (const e of parseCfg(text)) {
     const m = /\.([\w-]+)$/.exec(e.key);
-    if (m && e.key.includes("/") && !/\.(gd|tscn|png|cfg|tres)$/.test(e.key)) overrides.add(m[1]!);
+    if (m && e.key.includes("/") && !/\.(gd|tscn|png|cfg|tres)$/i.test(e.key)) overrides.add(m[1]!);
   }
   const presets = Object.fromEntries(
     listPresets(ctx).map((p) => [

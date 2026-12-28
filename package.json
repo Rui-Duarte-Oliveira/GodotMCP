@@ -1,6 +1,6 @@
 {
   "name": "godot-mcp",
-  "version": "3.3.2",
+  "version": "3.3.3",
   "private": true,
   "description": "MCP server for the Godot editor and games: scenes, scripts, resources, run, debug, test and export",
   "license": "SEE LICENSE IN LICENSE",
@@ -34,6 +34,7 @@
     "zod": "4.6.5"
   },
   "devDependencies": {
+    "@anthropic-ai/mcpb": "2.1.2",
     "@eslint/js": "10.0.1",
     "@types/node": "24.13.3",
     "@types/ws": "8.18.2",

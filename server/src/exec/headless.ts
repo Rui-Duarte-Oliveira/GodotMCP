@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { callScope, type Ctx } from "../context.ts";
+import { callScope, type Ctx, warnOutdated } from "../context.ts";
 import { fail } from "../errors.ts";
 import { parseGodotJson, stripAnsi } from "../godot-text.ts";
 import { runToEnd, stopChild } from "../procs.ts";
@@ -66,7 +66,7 @@ export async function execHeadless(ctx: Ctx, a: HeadlessArgs): Promise<Record<st
   if (result?.uids_lost) {
     out.uids_lost = result.uids_lost;
     out.warning =
-      'Godot dropped the UIDs in uids_lost. Restore each uid="uid://…" before the closing ] on the file’s first line and run godot_uid check before saving in the editor.';
+      "The files in uids_lost no longer have their UID, which Godot before 4.6 cannot put back into a binary file. Restore them from version control, and save them in the editor or as .tres/.tscn.";
   }
   if (result && "value" in result) out.value = result.value;
   const printed = stripAnsi(
@@ -96,12 +96,13 @@ export async function execHeadless(ctx: Ctx, a: HeadlessArgs): Promise<Record<st
   const changed = sourceChangedSince(ctx.project, before).map((abs) => ctx.project.res(abs));
   if (changed.length) {
     out.changed = capped(changed, 20);
-    if (changed.some((path) => /\.(res|scn)$/.test(path)))
-      out.warning = `${out.warning ? out.warning + " " : ""}Headless saves can strip binary resource and scene UIDs. Check references with godot_uid check.`;
+    if (changed.some((path) => /\.(res|scn)$/i.test(path)))
+      out.warning = `${out.warning ? out.warning + " " : ""}A headless save drops the UIDs that a binary file stores for the files it uses. It loads them by path until you save it in the editor.`;
     if (ctx.editor.connected) {
       const reply = await ctx.editor
-        .call<{ conflicts?: string[] }>("files.changed", { paths: changed, refresh_cache: true })
-        .catch(() => ({ conflicts: [] }));
+        .call<{ conflicts?: string[]; outdated?: string[] }>("files.changed", { paths: changed, refresh_cache: true })
+        .catch(() => ({ conflicts: [], outdated: [] }));
+      warnOutdated(reply.outdated);
       if (reply.conflicts?.length)
         out.warning = `${out.warning ? out.warning + " " : ""}${reply.conflicts.join(", ")} ${reply.conflicts.length === 1 ? "is" : "are"} open in the editor with unsaved changes; saving there would overwrite what changed on disk.`;
     }
