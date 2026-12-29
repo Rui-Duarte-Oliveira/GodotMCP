@@ -16,6 +16,7 @@ import { updateGodotCaches } from "./project/godot_cache.ts";
 import { DiskTimes, sessionChanges, sessionTimes } from "./project/mtimes.ts";
 import { Project } from "./project/paths.ts";
 import { cleanup } from "./project/storage.ts";
+import type { TestJob } from "./testing/jobs.ts";
 import { UpdateCheck } from "./updates.ts";
 import { touchSidecarOwners } from "./project/uids.ts";
 
@@ -35,6 +36,7 @@ export const callScope = new AsyncLocalStorage<CallScope>();
 
 /** Services an area creates on first use, dropped when the project changes. */
 interface AreaServices {
+  tests?: Map<string, TestJob>;
   lsp?: LspState;
   dap?: DebugState;
   validate?: Map<string, string[]>;

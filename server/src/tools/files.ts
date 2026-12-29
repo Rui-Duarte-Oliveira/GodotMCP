@@ -85,7 +85,7 @@ export default defineTool({
       run: async (a, ctx) => f.restore(ctx, pathList(a)),
     },
     copy_from: {
-      desc: "Copy files or folders (res:// paths of the project at from) here, under to or at the same paths, with sidecars and uids, then import them. Refuses existing files unless overwrite.",
+      desc: "Copy files or folders with sidecars and uids, then import them. Refuses existing files unless overwrite. copied is on disk even if reload is partial, pending, restart_required or no_editor. Check failed_imports and failed_scripts. verbose lists all paths.",
       params: {
         from: z.string().describe("absolute folder of another Godot project"),
         paths: z.array(z.string()),

@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.3.5] - 2026-12-29
+
+- For long test suites, give `godot_test run` a `result_name`. It returns immediately. Check
+  progress with `status`, collect the report with `wait` or stop that run with `cancel`.
+  The report stays available on the same connection for ten minutes after the tests finish.
+- `godot_files copy_from` reports the paths written to disk even when the editor needs a restart.
+  Check `reload` and `failed_imports` before retrying. Failed imports no longer count as imported.
+- `godot_editor start` now imports assets before opening a fresh checkout even when it contains
+  `.import` files. Large projects have time to build their local cache before the editor timeout starts.
+- `godot_run start` accepts a `script` for standalone SceneTree and MainLoop validators. It runs
+  headless by default and returns the exit code and output.
+- `godot_game wait` now waits the full number of real seconds requested, even when a single
+  frame takes longer than the wait or the game is paused.
+- Updated [ws to 8.23.4](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) and
+  [Zod to 4.6.7](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) to address memory exhaustion
+  in WebSocket replies and collection validation. Refreshed indirect dependencies.
+
 ## [3.3.4] - 2026-12-28
 
 ### Saved values and links

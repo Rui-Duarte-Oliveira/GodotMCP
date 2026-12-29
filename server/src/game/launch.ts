@@ -15,6 +15,7 @@ export interface StartOptions {
   mode?: "editor" | "process";
   replace?: boolean;
   scene?: string;
+  script?: string;
   args?: string[];
   build?: string;
   headless?: boolean;
@@ -86,6 +87,12 @@ const ENGINE_OPTIONS = [
 
 /** A game may use the same names, so this is not refused. */
 function warnEngineOptions(args: string[]): void {
+  if (args.some((arg) => /^(--script|-s)(=|$)/.test(arg)))
+    callScope
+      .getStore()
+      ?.warnings.push(
+        'args follow -- and go to the game. Use godot_run start with script: "res://validator.gd" to launch a standalone script.',
+      );
   const found = args.filter((arg) => ENGINE_OPTIONS.includes(arg.split("=")[0]!));
   if (found.length)
     callScope
@@ -96,6 +103,26 @@ function warnEngineOptions(args: string[]): void {
 }
 
 async function startOne(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
+  if (opts.script) {
+    ctx.assertNotPaused();
+    if (!ctx.config.allow_exec) fail("allow_exec is disabled in godot-mcp.json, so godot_run cannot launch a script.");
+    if (
+      opts.scene !== undefined ||
+      opts.build !== undefined ||
+      opts.mode === "editor" ||
+      opts.background ||
+      opts.untilExit === false
+    )
+      fail("Run a script on its own as a process with until_exit enabled, without scene, build or background.");
+    const script = ctx.project.normalize(opts.script);
+    if (
+      !script.startsWith("res://") ||
+      !/\.gd$/i.test(script) ||
+      !statSync(ctx.project.abs(script), { throwIfNoEntry: false })?.isFile()
+    )
+      fail("Pass an existing .gd script inside the project, such as res://validator.gd.");
+    opts = { ...opts, script, headless: opts.headless ?? true, untilExit: true };
+  }
   if (opts.background && (opts.headless || opts.mode === "editor" || opts.build))
     fail("Use background for a rendered process run of the project.");
   if (opts.replace) {
@@ -105,7 +132,7 @@ async function startOne(ctx: Ctx, opts: StartOptions): Promise<StartResult> {
   const needsProcess = opts.build || opts.background || opts.headless || opts.env || opts.untilExit;
   const mode = opts.mode ?? (!needsProcess && ctx.editor.readInfo() ? "editor" : "process");
   // Without the autoload the game starts but never answers; say so now instead of after the timeout.
-  if (!opts.build) assertRuntimeInstalled(ctx.project.root);
+  if (!opts.build && !opts.script) assertRuntimeInstalled(ctx.project.root);
   warnEngineOptions([...ctx.config.run_args, ...(opts.args ?? [])]);
   if (mode === "editor") {
     if (opts.build) fail('An exported build runs as a process; use mode: "process".');
@@ -183,7 +210,11 @@ async function startProcessRun(ctx: Ctx, opts: StartOptions, onConnected?: () =>
   let bin = ctx.godotBin();
   let args: string[];
   let target: string;
-  if (opts.build) {
+  if (opts.script) {
+    target = opts.script;
+    args = ["--path", ctx.project.root, "--script", target];
+    ctx.appendLog("exec.log", `--- ${new Date().toISOString()} godot_run script ${JSON.stringify(target)}\n`);
+  } else if (opts.build) {
     const path = isAbsolute(opts.build) ? opts.build : resolve(ctx.project.root, opts.build.replace(/^res:\/\//, ""));
     if (!existsSync(path)) fail(`Build ${path} does not exist; export it first with godot_export.`);
     if (/\.(pck|zip)$/i.test(path)) {
@@ -207,7 +238,11 @@ async function startProcessRun(ctx: Ctx, opts: StartOptions, onConnected?: () =>
   if (opts.background) args.unshift("--windowed", "--position", "-9999,-9999", "--audio-driver", "Dummy");
   const userArgs = [...ctx.config.run_args, ...(opts.args ?? [])];
   if (userArgs.length) args.push("--", ...userArgs);
-  const env = { ...process.env, ...opts.env, ...(await ctx.runs.hub.env(id)) };
+  const env = {
+    ...process.env,
+    ...opts.env,
+    ...(opts.script ? { GODOT_MCP_WORKER: "1" } : await ctx.runs.hub.env(id)),
+  };
   const child = spawnTracked(bin, args, {
     cwd: ctx.project.root,
     windowsHide: opts.background,

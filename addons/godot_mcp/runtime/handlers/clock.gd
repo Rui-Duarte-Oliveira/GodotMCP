@@ -16,9 +16,12 @@ func wait_seconds(p: Dictionary) -> Variant:
 	if seconds <= 0.0 or seconds > MAX_SECONDS:
 		return rt.err("seconds must be above 0 and at most %d." % int(MAX_SECONDS))
 	var start_frame: int = Engine.get_process_frames()
-	var start_ms: int = Time.get_ticks_msec()
-	await rt.get_tree().create_timer(seconds, true, false, true).timeout
+	# A SceneTreeTimer can count time from before this wait began on a slow frame.
+	var start_usec: int = Time.get_ticks_usec()
+	var deadline: int = start_usec + ceili(seconds * 1_000_000.0)
+	while Time.get_ticks_usec() < deadline:
+		await rt.get_tree().process_frame
 	return {
-		"waited": snappedf((Time.get_ticks_msec() - start_ms) / 1000.0, 0.01),
+		"waited": (Time.get_ticks_usec() - start_usec) / 1_000_000.0,
 		"frames": Engine.get_process_frames() - start_frame,
 	}

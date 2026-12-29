@@ -44,7 +44,7 @@ codex plugin add godot-mcp@godot-tools
 
 ## MCP bundle
 
-If your client supports local binary MCP bundles, install `godot-mcp-3.3.4.mcpb` from
+If your client supports local binary MCP bundles, install `godot-mcp-3.3.5.mcpb` from
 [Releases](https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases) through the client.
 The bundle includes the programs for all three systems. You can skip steps 1–3 below.
 In [Claude Desktop](https://support.claude.com/en/articles/10949351-get-started-with-local-mcp-servers-on-claude-desktop),
@@ -77,7 +77,7 @@ To try a specific release without a global install, set the client's command to 
 and pass these arguments. Replace the last one with your project folder.
 
 ```json
-["--yes", "https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/download/v3.3.4/godot-mcp-npm.tgz", "/path/to/project"]
+["--yes", "https://github.com/Rui-Duarte-Oliveira/GodotMCP/releases/download/v3.3.5/godot-mcp-npm.tgz", "/path/to/project"]
 ```
 
 Ask the agent to install the addon. If your client can't launch npm commands on
@@ -91,13 +91,13 @@ Get the archive for your system from [Releases](https://github.com/Rui-Duarte-Ol
 folder of your own:
 
 ```bash
-mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.4-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
+mkdir -p ~/.local/opt/godot-mcp && tar -xzf godot-mcp-3.3.5-linux-x64.tar.gz -C ~/.local/opt/godot-mcp
 ```
 
 On macOS, use the `macos-arm64` archive in that command.
 
 ```powershell
-Expand-Archive godot-mcp-3.3.4-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
+Expand-Archive godot-mcp-3.3.5-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\godot-mcp"
 ```
 
 The folder holds the program (`godot-mcp`, or `godot-mcp.exe`), `INSTALL.md` (a short version of
@@ -319,7 +319,7 @@ process, so the server could not match its pid to the editor.
 | `godot` | found as above | Godot binary (on Windows write `C:/Godot/Godot_v4.8-stable_win64.exe` or escape the backslashes) |
 | `run_args` | `[]` | Arguments passed to every game run (after `--`) |
 | `idle_seconds` | `120` | The agent's session ends after this many seconds without calls |
-| `allow_exec` | `true` | Allow `godot_exec`, `godot_ext call` and the `code` of `godot_perf` (every run is logged to `.godot/mcp/exec.log`). Wait conditions, scenario and debug expressions still run code when this is off |
+| `allow_exec` | `true` | Allow `godot_exec`, `godot_ext call`, `godot_run` with `script` and the `code` of `godot_perf` (every run is logged to `.godot/mcp/exec.log`). Wait conditions, scenario and debug expressions still run code when this is off |
 | `toolsets` | `["all"]` | Trim the tool list, e.g. `["core", "scene", "game"]`, or `["code"]` for coding work (core, script, scene, resources, tests, runs and logs) |
 | `export_dir` | `build` | Where exports go |
 

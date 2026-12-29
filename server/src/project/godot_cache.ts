@@ -1,9 +1,16 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { readBinaryHeader } from "./binary.ts";
 import { outline } from "./gdscript.ts";
 import type { Project } from "./paths.ts";
 import { declaredUid, escapeRe, isBinary, uidNumber, uidText } from "./refs.ts";
+
+/** Godot keys the import cache by the source res:// path, independent of the destination extension. */
+export function importCacheName(path: string): string {
+  const id = createHash("md5").update(path).digest("hex");
+  return `${basename(path)}-${id}.md5`;
+}
 
 /**
  * Brings Godot's caches in line with files that were written, moved or restored while no editor

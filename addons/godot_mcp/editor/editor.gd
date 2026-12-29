@@ -360,8 +360,10 @@ func rescan(p: Dictionary) -> Variant:
 			quiet += 1
 	fs.resources_reimported.disconnect(on_imported)
 	var out: Dictionary = {"rescanned": true}
+	# copy_from filters project-wide changes to its own files before shortening the lists.
+	var all_paths: bool = p.get("all_paths", false)
 	if not imported.is_empty():
-		out.imported = imported.slice(0, 20) if imported.size() <= 20 else imported.size()
+		out.imported = imported if all_paths or imported.size() <= 20 else imported.size()
 	if not refreshed.reloaded.is_empty():
 		out.reloaded = refreshed.reloaded
 	if not refreshed.failed.is_empty():
@@ -372,7 +374,7 @@ func rescan(p: Dictionary) -> Variant:
 		out.conflicts = refreshed.conflicts
 	var failed: Array = _failed_imports(fs.get_filesystem())
 	if not failed.is_empty():
-		out.failed_imports = failed.slice(0, 20)
+		out.failed_imports = failed if all_paths else failed.slice(0, 20)
 	return out
 
 

@@ -119,7 +119,7 @@ export class EditQueue {
 const seconds = (call: Running) => Math.round((Date.now() - call.since) / 1000);
 
 /** True if work settles before the deadline or cancellation. */
-async function settles(work: Promise<unknown>, ms: number, signal?: AbortSignal): Promise<boolean> {
+export async function settles(work: Promise<unknown>, ms: number, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return false;
   const late = Promise.withResolvers<boolean>();
   const stop = () => late.resolve(false);
@@ -132,8 +132,8 @@ async function settles(work: Promise<unknown>, ms: number, signal?: AbortSignal)
   });
 }
 
-const limit = Number(process.env.GODOT_MCP_ANSWER_MS ?? 45000);
-export const queue = new EditQueue(limit);
+export const answerMs = Number(process.env.GODOT_MCP_ANSWER_MS ?? 45000);
+export const queue = new EditQueue(answerMs);
 const games = new Map<string, EditQueue>();
 let discovering: Promise<void> | undefined;
 const headless = new Set<Running>();
@@ -162,6 +162,19 @@ export function checkCancelled(): void {
   if (callScope.getStore()?.signal.aborted) fail("The call was cancelled before it could start.");
 }
 
+/** Keep the same project until an independent worker has finished with its files. */
+export function inProject<T>(run: () => Promise<T>): Promise<T> {
+  checkCancelled();
+  if (switching) fail("The project is changing; retry when the switch finishes.");
+  active++;
+  return Promise.resolve()
+    .then(run)
+    .finally(() => {
+      active--;
+      if (!active) games.clear();
+    });
+}
+
 export async function executeCode(
   ctx: Ctx,
   name: string,
@@ -188,26 +201,25 @@ export async function executeCode(
     });
   check();
   const call = { name: name + " (headless)", since: Date.now() };
-  active++;
-  try {
+  return inProject(async () => {
     if (target === "headless") {
       headless.add(call);
-      return await run();
+      try {
+        return await run();
+      } finally {
+        headless.delete(call);
+      }
     }
     // The first lookup also fetches the editor's log backlog. Join it so later
     // calls cannot reach the same game's queue first.
     discovering ??= syncEditorRuns(ctx).finally(() => (discovering = undefined));
     await discovering;
     const runId = ctx.runs.get(id).id;
-    const game = games.get(runId) ?? new EditQueue(limit);
+    const game = games.get(runId) ?? new EditQueue(answerMs);
     games.set(runId, game);
     return await game.run(`${name} (game ${runId})`, () => {
       check();
       return run(runId);
     });
-  } finally {
-    headless.delete(call);
-    active--;
-    if (!active) games.clear();
-  }
+  });
 }

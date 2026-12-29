@@ -21,7 +21,8 @@ import { log, type Ctx } from "../context.ts";
 import { IMPORT_LIMIT_MS } from "../editor/launch.ts";
 import { fail, ToolError } from "../errors.ts";
 import { stripAnsi as strip } from "../godot-text.ts";
-import { runToEnd, type RunResult } from "../procs.ts";
+import type { RunResult } from "../procs.ts";
+import { testWorker, type TestProgress } from "./worker.ts";
 import { DAY } from "../project/storage.ts";
 import { brokenGdunitFiles, brokenGutFiles, hiddenErrors, parseLoadErrors } from "./broken.ts";
 import {
@@ -56,6 +57,7 @@ export interface RunArgs {
   timeout?: number;
   verbose?: boolean;
   repeat?: number;
+  progress?: TestProgress;
 }
 
 /** One run of the selection, with what the result reports about it. */
@@ -189,22 +191,7 @@ export function parseBuiltinLog(log: string): { results: TestResult[]; open?: st
 async function ensureImported(ctx: Ctx): Promise<void> {
   const dir = join(ctx.project.root, ".godot");
   if (existsSync(join(dir, "global_script_class_cache.cfg")) || existsSync(join(dir, "uid_cache.bin"))) return;
-  await runToEnd(ctx.godotBin(), ["--headless", "--path", ctx.project.root, "--import"], {
-    timeoutMs: IMPORT_LIMIT_MS,
-  });
-}
-
-// GdUnit clears user://tmp after every suite. Report directories alone cannot isolate it.
-function testEnv(dir: string): NodeJS.ProcessEnv {
-  const home = join(dir, "home");
-  mkdirSync(home, { recursive: true });
-  const paths =
-    process.platform === "win32"
-      ? { APPDATA: home, LOCALAPPDATA: home }
-      : process.platform === "darwin"
-        ? { HOME: home }
-        : { XDG_DATA_HOME: home, XDG_CACHE_HOME: home, XDG_CONFIG_HOME: home };
-  return { ...process.env, ...paths };
+  await testWorker(ctx, ["--import"], IMPORT_LIMIT_MS);
 }
 
 function tail(result: RunResult, n = 6): string {
@@ -216,20 +203,9 @@ function tail(result: RunResult, n = 6): string {
 }
 
 /** What a runner without results left: its last lines, after a script that did not load if no test had started. */
-function leftBehind(result: RunResult, framework: Framework): string {
-  const error = lastStarted(result.stdout, framework) ? undefined : parseLoadErrors(result.stderr)[0]?.result;
+function leftBehind(result: RunResult & { lastTest?: string }): string {
+  const error = result.lastTest ? undefined : parseLoadErrors(result.stderr)[0]?.result;
   return error ? `${error.test} ${error.message}${error.at ? ` (${error.at})` : ""} | ${tail(result)}` : tail(result);
-}
-
-function lastStarted(output: string, framework: Framework): string | undefined {
-  const text = strip(output);
-  if (framework === "gdunit") {
-    const m = [...text.matchAll(/^[ \t]*(res:\/\/.+?\.gd) > (.+?) STARTED/gm)].at(-1);
-    return m ? `${m[1]}::${m[2]}` : undefined;
-  }
-  const scripts = [...text.matchAll(/^(res:\/\/.+\.gd)\s*$/gim)].at(-1);
-  const test = [...text.slice(scripts?.index).matchAll(/^\* (test_\w+)/gm)].at(-1);
-  return scripts && test ? `${scripts[1]}::${test[1]}` : undefined;
 }
 
 async function runProcess(
@@ -238,19 +214,16 @@ async function runProcess(
   timeoutS: number,
   framework: Framework,
   dir: string,
-): Promise<RunResult> {
-  const result = await runToEnd(ctx.godotBin(), ["--headless", "--path", ctx.project.root, ...args], {
-    cwd: ctx.project.root,
-    env: testEnv(dir),
-    timeoutMs: timeoutS * 1000,
-  });
+  progress: TestProgress = { framework, iteration: 1, tests_started: 0 },
+) {
+  const result = await testWorker(ctx, args, timeoutS * 1000, dir, progress);
   if (result.timedOut) {
-    const last = lastStarted(result.stdout, framework);
+    const last = progress.last_test;
     throw new RunTimeout(
       `Tests timed out after ${timeoutS} s${last ? ` in ${last}` : ""}; fix that test or raise \`timeout\`.`,
     );
   }
-  return result;
+  return { ...result, lastTest: progress.last_test };
 }
 
 /** Adds what each failed test printed (`output`) to its result. */
@@ -277,9 +250,9 @@ async function runGut(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string): P
     cli.push(`-gconfig=res://.godot/mcp/test/${basename(dir)}/config.json`);
   }
   if (args.name) cli.push(`-gunit_test_name=${args.name}`);
-  const result = await runProcess(ctx, cli, timeoutS, "gut", dir);
+  const result = await runProcess(ctx, cli, timeoutS, "gut", dir, args.progress);
   if (!existsSync(out))
-    throw new RunCrash(`GUT did not write results (exit code ${result.code}): ${leftBehind(result, "gut")}`);
+    throw new RunCrash(`GUT did not write results (exit code ${result.code}): ${leftBehind(result)}`);
   const parsed = parseJunit(readFileSync(out, "utf8"), (tag) => `res://${attr(tag, "name") ?? "?"}`);
   // -gunit_test_name matches substrings; GUT reports the others as pending, so drop them.
   const kept = args.name ? parsed.filter((r) => r.test.endsWith(`::${args.name}`) || r.status !== "skipped") : parsed;
@@ -307,7 +280,7 @@ async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string)
   }
   if (!targets.length) fail("No res://test or res://tests folder; pass `path`.");
   for (const t of targets) cli.push("-a", t);
-  const result = await runProcess(ctx, cli, timeoutS, "gdunit", dir);
+  const result = await runProcess(ctx, cli, timeoutS, "gdunit", dir, args.progress);
   const reports = existsSync(dir) ? readdirSync(dir).filter((d) => d.startsWith("report_")) : [];
   const report = reports.sort().at(-1);
   const xml = report ? join(dir, report, "results.xml") : "";
@@ -315,7 +288,7 @@ async function runGdunit(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string)
     const broken = brokenGdunitFiles(result.stderr);
     if (broken.length)
       return { results: broken, notes: ["GdUnit4 runs no tests while a file in the selection does not compile."] };
-    throw new RunCrash(`GdUnit4 did not write results (exit code ${result.code}): ${leftBehind(result, "gdunit")}`);
+    throw new RunCrash(`GdUnit4 did not write results (exit code ${result.code}): ${leftBehind(result)}`);
   }
   const console = parseGdunitConsole(result.stdout);
   const parsed = parseJunit(
@@ -351,13 +324,9 @@ async function runBuiltin(ctx: Ctx, args: RunArgs, timeoutS: number, dir: string
       ...(args.name ? [`--test=${args.name}`] : []),
       ...skip.map((id) => `--skip=${id}`),
     ];
-    const cli = ["--headless", "--path", ctx.project.root, "--log-file", log, "-s", `res://${BUILTIN_RUNNER}`];
+    const cli = ["--log-file", log, "-s", `res://${BUILTIN_RUNNER}`];
     if (user.length) cli.push("--", ...user);
-    const run = await runToEnd(ctx.godotBin(), cli, {
-      cwd: ctx.project.root,
-      env: testEnv(dir),
-      timeoutMs: Math.max(1000, deadline - Date.now()),
-    });
+    const run = await testWorker(ctx, cli, Math.max(1000, deadline - Date.now()), dir, args.progress);
     const text = existsSync(log) ? readFileSync(log, "utf8") : run.stdout + run.stderr;
     const parsed = parseBuiltinLog(text);
     results.push(...parsed.results.map((r) => (r.output ? { ...r, output: clipOutput(r.output) } : r)));
@@ -435,6 +404,11 @@ export async function runTests(ctx: Ctx, framework: Framework, args: RunArgs): P
   const notes: string[] = [];
   // With repeat, a crashed run is recorded and the next one starts; a timeout stops the repeats.
   for (let i = 1; i <= repeat; i++) {
+    if (args.progress) {
+      args.progress.iteration = i;
+      args.progress.tests_started = 0;
+      delete args.progress.last_test;
+    }
     let run: Run;
     try {
       run = await runOnce(ctx, framework, args, timeoutS);

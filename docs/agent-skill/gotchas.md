@@ -14,12 +14,14 @@ behaves unexpectedly.
   restart the editor once the developer has saved their work.
 - **Editor busy or gone.** `godot_status` says when the editor is importing, and how the last one
   ended (a crash comes with its last output).
-- **An answer with `running`.** The work goes on in Godot. Collect its result with
+- **An editor answer with `running`.** The work goes on in Godot. Collect its result with
   `godot_editor {action: "wait"}`, which also gives the error if it fails. The next long call
   drops an uncollected result and only warns if it was an error. For a refused edit, retry later.
   Closing the editor cannot cancel a headless snippet. Cancel that request in your client.
-- **Imports after copies.** With a running editor, `godot_files` `copy_from` waits for import.
-  Check `failed_imports`. Use `godot_import reimport` for new or existing assets even without
+- **Imports after copies.** `godot_files copy_from` lists files already written under `copied`.
+  Check `failed_imports` and `failed_scripts` for a partial reload. For a pending reload,
+  check `reload_error` and rescan. Restart once for `restart_required`. Leave the copy in place.
+  Use `godot_import reimport` for new or existing assets even without
   an editor. Check `failed` for partial success. Use `get` for the available option labels.
   With `values`, `importer` filters a bulk edit. Without `values`, pass `path` and `importer`
   to change the importer. Check references before approving a type change.
@@ -228,6 +230,9 @@ behaves unexpectedly.
   directory on Windows and Linux. macOS uses a temporary HOME where supported. The project,
   import cache, files written under `res://` and any absolute paths remain shared.
 
+- **Long tests.** A named run returns immediately. Each `godot_test wait` waits up to 45 seconds.
+  Cancelling the wait leaves the report available. Collect it once before changing projects or
+  disconnecting. Use `godot_test status` to find outstanding names and the most recent test.
 - **Several paths.** `path` takes a list of scripts and folders. A script that a listed folder also
   holds runs once. A listed path where nothing ran is named in `warning`, or in `notes` when `name`
   filters the tests. GdUnit4 runs no test at all while a selected file does not compile.

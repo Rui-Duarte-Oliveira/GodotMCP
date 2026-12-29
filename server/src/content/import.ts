@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { payloadRoot } from "../assets.ts";
 import { projectEngineFeature } from "../config.ts";
 import { ProjectIndex } from "../project/refs.ts";
@@ -10,6 +9,7 @@ import { fail } from "../errors.ts";
 import { getCfg, parseCfg, sectionKeys, setCfg } from "../project/cfg.ts";
 import { imageSize } from "../project/fileops.ts";
 import { listed } from "../project/fs_helpers.ts";
+import { importCacheName } from "../project/godot_cache.ts";
 import { fromLiteral, toLiteral } from "../project/literal.ts";
 import { ext, walk, globMatch, globRegex } from "../project/scan.ts";
 
@@ -403,9 +403,7 @@ export async function reimportSelection(ctx: Ctx, a: Selection): Promise<Result>
 }
 
 function invalidate(ctx: Ctx, path: string, sidecar: string) {
-  // Godot keys this cache by the source path, independent of the destination extension.
-  const id = createHash("md5").update(path).digest("hex");
-  const cache = ctx.project.abs(`res://.godot/imported/${basename(path)}-${id}.md5`);
+  const cache = ctx.project.abs(`res://.godot/imported/${importCacheName(path)}`);
   const hadCache = existsSync(cache);
   rmSync(cache, { force: true });
   // Godot compares whole seconds before it even checks for the missing MD5.

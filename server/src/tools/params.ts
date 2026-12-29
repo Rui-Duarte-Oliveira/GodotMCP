@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const resultName = z.string().trim().min(1).max(100).describe("Name chosen for a test run on this connection");
+
 /** Parameter schemas shared by the content tools (shader, particles, audio, l10n, 3d, physics, import). */
 export const scene = z.string().optional().describe("res:// scene; default the scene open in the editor");
 export const node = z.string().describe("node path relative to the scene root");

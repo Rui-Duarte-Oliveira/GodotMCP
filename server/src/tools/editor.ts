@@ -10,6 +10,8 @@ import { groupRepeats } from "../game/repeats.ts";
 import { capped } from "../project/fs_helpers.ts";
 import { touchStaleUidOwners } from "../project/uids.ts";
 import { queue } from "./queue.ts";
+import { waitTests } from "../testing/jobs.ts";
+import { resultName } from "./params.ts";
 import { defineTool, type RawResult } from "./registry.ts";
 
 const scene = z.string().optional().describe("res:// scene; default the current one");
@@ -85,9 +87,9 @@ export default defineTool({
       },
     },
     wait: {
-      desc: 'Wait up to 45 s for the last call that answered "running" and return its result, or say that it still runs. For a refused call, retry after the blocking work finishes.',
-      params: {},
-      run: () => queue.wait(),
+      desc: "Wait up to 45 s for the last long editor call, or collect a named godot_test run with result_name. Repeat while running.",
+      params: { result_name: resultName.optional() },
+      run: ({ result_name }, ctx) => (result_name ? waitTests(ctx, result_name) : queue.wait()),
     },
     connect: {
       desc: "Connect to the editor that has this project open.",

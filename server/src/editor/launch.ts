@@ -1,5 +1,15 @@
 import type { ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { saveFiles, savingScenes } from "./saving.ts";
@@ -11,6 +21,8 @@ import { projectFiles } from "../lsp/walk.ts";
 import { freePort, runToEnd, type RunResult, spawnTracked, stopChild, untrack } from "../procs.ts";
 import { addonInstalled, installAddon } from "../project/install.ts";
 import { listed } from "../project/fs_helpers.ts";
+import { importCacheName } from "../project/godot_cache.ts";
+import type { Project } from "../project/paths.ts";
 import { TYPES } from "../project/scan.ts";
 import { alive, logTail, recordExit } from "./exits.ts";
 
@@ -23,11 +35,17 @@ const IMPORTED = [...TYPES.image!, ...TYPES.model!, ...TYPES.audio!, ...TYPES.fo
   .map((e) => `.${e}`);
 
 /** Source files with no import yet, or changed since their import. */
-export function pendingImports(root: string): string[] {
+function pendingImports(project: Project): string[] {
+  // A checkout can include every .import sidecar but none of the locally imported assets.
+  const dir = join(project.root, ".godot", "imported");
+  const cached = new Set(existsSync(dir) ? readdirSync(dir) : []);
   const out: string[] = [];
-  for (const abs of projectFiles(root, IMPORTED)) {
-    const meta = `${abs}.import`;
-    if (!existsSync(meta) || statSync(meta).mtimeMs + 1000 < statSync(abs).mtimeMs) out.push(abs);
+  for (const abs of projectFiles(project.root, IMPORTED)) {
+    const sidecar = `${abs}.import`;
+    const meta = lstatSync(sidecar, { throwIfNoEntry: false });
+    if (meta && meta.mtimeMs + 1000 >= statSync(abs).mtimeMs && cached.has(importCacheName(project.res(abs)))) continue;
+    if (meta?.isFile() && /^importer="(keep|skip)"/m.test(readFileSync(sidecar, "utf8"))) continue;
+    out.push(abs);
   }
   return out;
 }
@@ -92,7 +110,7 @@ export async function startEditor(
   }
   // An editor that imports at startup can sit unresponsive for minutes (or hang on a bad asset)
   // before the plugin is up; a headless import first keeps that out of the visible session.
-  const pending = pendingImports(project.root);
+  const pending = pendingImports(project);
   if (pending.length) {
     const run = await headlessImport(ctx, ["--editor"]);
     if (run.timedOut)

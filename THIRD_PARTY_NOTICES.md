@@ -2969,11 +2969,11 @@ The externally maintained libraries used by Node.js are:
 | `ajv` | 8.20.0 | MIT |
 | `ajv-formats` | 3.0.1 | MIT |
 | `fast-deep-equal` | 3.1.3 | MIT |
-| `fast-uri` | 3.1.8 | BSD-3-Clause |
+| `fast-uri` | 3.1.9 | BSD-3-Clause |
 | `json-schema-traverse` | 1.0.0 | MIT |
 | `koffi` | 2.11.0 | MIT |
-| `ws` | 8.22.0 | MIT |
-| `zod` | 4.6.5 | MIT |
+| `ws` | 8.23.4 | MIT |
+| `zod` | 4.6.7 | MIT |
 | `zod-to-json-schema` | 3.25.2 | ISC |
 
 ### @modelcontextprotocol/sdk 1.32.1
@@ -3080,7 +3080,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### fast-uri 3.1.8
+### fast-uri 3.1.9
 
 ```text
 Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae
@@ -3168,7 +3168,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### ws 8.22.0
+### ws 8.23.4
 
 ```text
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
@@ -3193,7 +3193,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### zod 4.6.5
+### zod 4.6.7
 
 ```text
 MIT License

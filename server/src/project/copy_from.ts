@@ -9,6 +9,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import type { Ctx } from "../context.ts";
 import { fail } from "../errors.ts";
 import { readBinaryHeader } from "./binary.ts";
+import { capped } from "./fs_helpers.ts";
 import { realpathOfExisting, within } from "./paths.ts";
 import { ProjectIndex, uidText } from "./refs.ts";
 
@@ -44,7 +45,7 @@ function uidOf(abs: string): string | undefined {
 
 export async function copyFrom(
   ctx: Ctx,
-  a: { from: string; paths: string[]; to?: string; overwrite?: boolean },
+  a: { from: string; paths: string[]; to?: string; overwrite?: boolean; verbose?: boolean },
 ): Promise<Record<string, unknown>> {
   if (!isAbsolute(a.from)) fail(`from must be the absolute path of another Godot project, not ${a.from}.`);
   if (!existsSync(join(a.from, "project.godot"))) fail(`${a.from} has no project.godot; pass a Godot project folder.`);
@@ -126,22 +127,48 @@ export async function copyFrom(
   }
 
   if (ctx.editor.running) await ctx.editor.connect();
+  const connected = ctx.editor.connected;
   await ctx.files.writeMany(planned.map((p) => ({ path: p.to, content: readFileSync(p.abs) })));
   const copied = planned.filter((p) => !SIDECARS.some((ext) => p.from.endsWith(ext))).map((p) => p.to);
-  let imports: Record<string, unknown> = {};
-  if (ctx.editor.connected) {
-    const scan = await ctx.editor.call<{ imported?: unknown; failed_imports?: unknown }>("editor.rescan", {}, Infinity);
+  const list = (paths: string[]) => (a.verbose ? paths : capped(paths, 50));
+  const result = {
+    copied: list(copied),
+    ...(copied.length > 50 ? { copied_count: copied.length } : {}),
+    ...(skipped.length ? { skipped: list(skipped) } : {}),
+  };
+  if (!connected) return { ...result, reload: "no_editor" };
+
+  // The write is complete. A refused rescan must never tell the caller to repeat the copy.
+  try {
+    const scan = await ctx.editor.call<{
+      imported?: string[] | number;
+      failed_imports?: string[];
+      failed_scripts?: string[];
+      conflicts?: string[];
+    }>("editor.rescan", { all_paths: true }, Infinity);
     // Importing can rewrite the copied sidecar for its new location and engine version.
     for (const { to } of planned) if (to.endsWith(".import")) ctx.files.remember(to);
-    const failed = (Array.isArray(scan.failed_imports) ? scan.failed_imports : []).filter((f) => copied.includes(f));
-    const imported = Array.isArray(scan.imported)
-      ? scan.imported.filter((f) => copied.includes(f))
-      : copied.filter((f) => existsSync(ctx.project.abs(`${f}.import`)) && !failed.includes(f));
-    imports = { ...(imported.length ? { imported } : {}), ...(failed.length ? { failed_imports: failed } : {}) };
+    const targets = new Set(copied);
+    const ours = (paths: string[] = []) => paths.filter((p) => targets.has(p));
+    const failed = new Set(ours(scan.failed_imports));
+    const scripts = ours(scan.failed_scripts);
+    const conflicts = ours(scan.conflicts);
+    // Godot emits resources_reimported for failed attempts too.
+    const attempted = Array.isArray(scan.imported)
+      ? ours(scan.imported)
+      : copied.filter((f) => existsSync(ctx.project.abs(`${f}.import`)));
+    const imported = [...new Set(attempted)].filter((p) => !failed.has(p));
+    return {
+      ...result,
+      reload: failed.size || scripts.length || conflicts.length ? "partial" : "complete",
+      ...(imported.length ? { imported: list(imported) } : {}),
+      ...(failed.size ? { failed_imports: [...failed] } : {}),
+      ...(scripts.length ? { failed_scripts: scripts } : {}),
+      ...(conflicts.length ? { conflicts } : {}),
+    };
+  } catch (error) {
+    const outdated = ctx.editor.connected ? await ctx.editor.call<string[]>("files.outdated").catch(() => []) : [];
+    if (outdated.length) return { ...result, reload: "restart_required", outdated: list(outdated) };
+    return { ...result, reload: "pending", reload_error: (error as Error).message };
   }
-  return {
-    copied: copied.length > 50 ? [...copied.slice(0, 50), `… ${copied.length - 50} more`] : copied,
-    ...imports,
-    ...(skipped.length ? { skipped } : {}),
-  };
 }

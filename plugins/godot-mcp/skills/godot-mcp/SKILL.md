@@ -74,11 +74,12 @@ For an asset audit, page `godot_deps unused` until both `next_offset` and
 Check dynamic loads and manifests before proposing deletions. Get separate approval to delete.
 
 For a new UID, use `godot_resource` `duplicate` or `godot_scene` `save_as`. To bring in
-another project's files and sidecars, use `godot_files` `copy_from`. A connected editor
-imports them. Otherwise start the editor before loading new assets. After an outside copy,
+another project's files and sidecars, use `godot_files` `copy_from`. Files in `copied` are on
+disk. Check `reload` and `failed_imports`. For `restart_required`, finish the script edits and
+restart once. For `no_editor`, start the editor before loading new assets. After an outside copy,
 use `godot_editor {action: "rescan"}`.
 
-When a call answers `running`, an import or editor start is still at work. Call
+When an editor call answers `running`, an import or editor start is still at work. Call
 `godot_editor {action: "wait"}` until it returns the result. Edits wait up to 45 seconds for their turn.
 
 Headless snippets run outside the editor queue. Don't let them write while anything else
@@ -137,8 +138,15 @@ refused. Scene saves and Play can write those edits. If the file also changed on
 - **Runner scenes.** Use the project's scene path and arguments, for example
   `godot_run start {mode: "process", headless: true, scene: "res://host/headless_runner.tscn", args: ["--ticks=300"], until_exit: true}`.
   Check `exit_code` and `output`. Pass `env` for environment variables.
+- **Standalone scripts.** Run a SceneTree or MainLoop validator with
+  `godot_run start {script: "res://validate.gd"}`. It defaults to headless and waits for exit.
+  Check `exit_code` and `output`. Only user arguments belong in `args`.
 - Run tests with `godot_test` `run`. Pass several files or folders as a list in `path`: that
   starts Godot once. Use `repeat` to look for intermittent failures.
+- For long suites use `godot_test run {path: "res://tests", timeout: 1200, result_name: "suite"}`.
+  Check progress with `godot_test status`. Repeat `godot_test wait {result_name: "suite"}` while
+  it answers `running`. Collect the report within ten minutes of completion on the same connection.
+  `godot_test cancel {result_name: "suite"}` stops just this run.
 
 ### 5. When no action covers the change
 

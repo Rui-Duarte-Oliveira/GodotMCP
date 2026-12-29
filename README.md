@@ -128,7 +128,7 @@ For actions marked `batchable`, use `ops: [...]` to batch edits into one undo st
 | `godot_ext` | list, call |
 | `godot_debug` | launch, attach, set_break, clear_break, breakpoints, wait, stack, variables, eval, step, pause, continue, stop |
 | `godot_perf` | monitors, profile, snapshot, diff, orphans, clear, spikes, stutter |
-| `godot_test` | discover, run |
+| `godot_test` | discover, run, status, wait, cancel |
 | `godot_export` | presets, release, debug, pack, patch, templates, gdextensions |
 | `godot_docs` | search, class, member, manual, diff, available |
 | `godot_help` | parameters and examples of any action |
@@ -274,6 +274,10 @@ conflict first because saving a resource can rewrite the scene.
   Check `failed` even after a partially successful import.
 - An import, copy, bake or editor start that takes over 45 seconds answers `running` and goes on.
   Call `godot_editor wait` for its result. Other edits wait up to 45 seconds for their turn.
+- With `godot_files copy_from`, `copied` lists the files already on disk. Check `reload` separately.
+  For `restart_required`, finish the script edits and restart the editor once. For `pending`, check
+  `reload_error` and rescan. For `no_editor`, start the editor to import. For `partial`, check
+  `failed_imports`, `failed_scripts` and `conflicts`. Use `verbose: true` for all copied paths.
 - Headless `godot_exec` bypasses the edit queue. Don't let it write while anything else
   changes the project. Direct GDScript writes bypass MCP change checks. Editor and headless
   snippets report files that changed during execution under `changed`, including outside edits.
@@ -286,8 +290,19 @@ conflict first because saving a resource can rewrite the scene.
 
 - `godot_run start` reports `ready` when the runtime helper connects. Check `startup_errors`
   and `first_error` for startup failures and `godot_logs` for subsequent errors.
+- To run a standalone SceneTree or MainLoop validator, use
+  `godot_run {action: "start", script: "res://validate.gd", args: ["--strict"]}`.
+  This runs Godot with `--script`, waits for exit and returns `exit_code` and `output`.
+  It defaults to headless and needs no runtime addon. User arguments still follow `--`.
 - `godot_test run` accepts a list of scripts and folders in `path` and starts Godot once for all of
   them. `godot_test discover` lists files with their number of tests. Use `path` or `verbose` for names.
+- For a suite that might outlast the client timeout, use
+  `godot_test {action: "run", path: "res://tests", timeout: 1200, result_name: "suite"}`.
+  This returns immediately. On the same connection, use `godot_test status` for progress and
+  `godot_test {action: "wait", result_name: "suite"}` to collect the report once. Repeat `wait`
+  if it still says `running` after 45 seconds. Cancelling a wait leaves the run alone.
+  Use `godot_test cancel` with that name to stop it. Up to 16 names can be in use at a time.
+  Reports expire ten minutes after completion, on a project switch or on disconnect.
 - GUT discovery combines the folders in `dirs` and files in `tests` from `.gutconfig.json`.
   An explicit `path` overrides that selection. GUT folder scans match the configured suffix
   exactly. Pass an uppercase `.GD` file directly or configure the matching suffix. The built-in

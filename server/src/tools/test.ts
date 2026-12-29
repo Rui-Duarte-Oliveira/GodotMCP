@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { detectFramework, discover, selectedPaths, type Framework } from "../testing/discover.ts";
-import { runTests } from "../testing/run.ts";
+import { cancelTests, startTests, testStatus, waitTests } from "../testing/jobs.ts";
 import { defineTool } from "./registry.ts";
+import { resultName } from "./params.ts";
 
 const framework = z
   .enum(["gut", "gdunit", "builtin"])
@@ -17,7 +18,7 @@ export default defineTool({
   name: "godot_test",
   toolset: "debug",
   summary:
-    "Discover and run tests by folder, file or name with GUT, GdUnit4 or the built-in runner. repeat finds flaky tests. verbose lists every test.",
+    "GUT, GdUnit4 and built-in tests by path or name. For long runs, pass result_name to return immediately, then wait for the report.",
   actions: {
     discover: {
       desc: "Test files of the detected framework with their number of tests. path or verbose adds the test names.",
@@ -52,12 +53,33 @@ export default defineTool({
         framework,
         timeout: z.number().int().min(5).max(3600).optional().describe("Seconds per run (default 300)"),
         repeat: z.number().int().min(1).max(20).optional().describe("Run the selection N times (1-20)"),
+        result_name: resultName
+          .optional()
+          .describe(
+            "Unique name to start in the background. Collect with wait within 10 minutes of completion on this connection.",
+          ),
       },
       example: { path: ["res://tests/test_player.gd", "res://tests/ui"], name: "test_jump" },
-      run: async ({ framework: wanted, path, ...args }, ctx) => {
+      run: async ({ framework: wanted, path, result_name, ...args }, ctx) => {
         const fw = detectFramework(ctx.project.root, wanted as Framework | undefined);
-        return runTests(ctx, fw, { ...args, paths: selectedPaths(ctx.project, fw, path) });
+        return startTests(ctx, fw, { ...args, paths: selectedPaths(ctx.project, fw, path) }, result_name);
       },
+    },
+    status: {
+      desc: "Progress of one or all named test runs, including finished reports still available for wait.",
+      params: { result_name: resultName.optional() },
+      run: async ({ result_name }, ctx) => testStatus(ctx, result_name),
+    },
+    wait: {
+      desc: "Collect a named test report once, or return progress after 45 seconds. Repeat wait while running. Cancelling a wait leaves the tests running.",
+      params: { result_name: resultName },
+      example: { result_name: "inventory" },
+      run: async ({ result_name }, ctx) => waitTests(ctx, result_name),
+    },
+    cancel: {
+      desc: "Stop one named test run and discard it. Finished reports remain available for wait.",
+      params: { result_name: resultName },
+      run: async ({ result_name }, ctx) => cancelTests(ctx, result_name),
     },
   },
 });

@@ -1,18 +1,25 @@
 import { z } from "zod";
 import { startRun, stopRun, syncEditorRuns, waitRun } from "../game/launch.ts";
 import { ending } from "../game/runs.ts";
+import { inProject } from "./queue.ts";
 import { defineTool } from "./registry.ts";
 
 export default defineTool({
   name: "godot_run",
   toolset: "game",
-  summary:
-    "Run the game from the editor or as a process (args, exported builds, many instances): start, stop, list, wait.",
+  summary: "Run a game, exported build or standalone script. A script returns its exit code and output.",
   actions: {
     start: {
       desc: "Start the main scene or `scene` and wait for McpRuntime. ready means connected. Check startup_errors and first_error for problems already logged. Defaults to an open editor unless process options are set. An embedded game uses the Game view size. Choose process mode to resize it. After a failed start, specify a run ID until a start succeeds. Use until_exit for command-line scenes.",
       params: {
         scene: z.string().optional(),
+        script: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Project .gd file extending SceneTree or MainLoop. Uses --script in a separate process, headless by default, and waits for exit. No McpRuntime needed. Requires allow_exec.",
+          ),
         mode: z.enum(["editor", "process"]).optional(),
         args: z
           .array(z.string())
@@ -56,8 +63,11 @@ export default defineTool({
         args: ["--ticks=300"],
         until_exit: true,
       },
-      run: async ({ until_exit, ...a }, ctx) =>
-        startRun(ctx, { ...a, untilExit: until_exit, timeoutMs: (a.timeout ?? (until_exit ? 300 : 60)) * 1000 }),
+      run: async ({ until_exit, ...a }, ctx) => {
+        const timeoutMs = (a.timeout ?? (until_exit || a.script ? 300 : 60)) * 1000;
+        const start = () => startRun(ctx, { ...a, untilExit: until_exit, timeoutMs });
+        return a.script ? inProject(start) : start();
+      },
     },
     stop: {
       desc: "Stop a run (default the newest) or all runs; waits until the game is gone.",
